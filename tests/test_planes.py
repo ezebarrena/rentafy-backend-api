@@ -1,4 +1,4 @@
-"""Tests de los planes Casual/Pro (planes.py, deps.require_pro, PUT /auth/me/plan y el tope de favoritos), con SQLite en memoria."""
+"""Tests of the Casual and Pro plans."""
 
 from datetime import date, datetime, timedelta
 
@@ -63,11 +63,11 @@ def test_sin_fila_el_plan_es_el_por_defecto_de_la_configuracion_tambien_para_los
     try:
         for defecto in ("pro", "casual"):
             planes.PLAN_POR_DEFECTO = defecto
-            assert plan_de(sin_fila) == defecto and plan_de(admin) == defecto  # los admin no tienen trato especial
+            assert plan_de(sin_fila) == defecto and plan_de(admin) == defecto
     finally:
         planes.PLAN_POR_DEFECTO = original
 
-    def cuerpo():  # un admin puede cambiar de plan como cualquiera
+    def cuerpo():
         auth.actualizar_plan(PlanUpdate(plan="casual"), admin, db)
         assert plan_de(admin) == "casual"
         try:
@@ -134,7 +134,7 @@ def test_tope_de_favoritos_por_plan():
 
     e = intentar(casual)
     assert e is not None and e.status_code == 409 and "5" in e.detail and "Pro" in e.detail
-    assert intentar(pro) is None  # un Pro con 5 todavía puede sumar
+    assert intentar(pro) is None
     e = intentar(pro_lleno)
     assert e is not None and e.status_code == 409 and "30" in e.detail
-    assert intentar(casual, "T00") is None  # volver a agregar uno que ya tenía es idempotente aunque esté en el tope
+    assert intentar(casual, "T00") is None

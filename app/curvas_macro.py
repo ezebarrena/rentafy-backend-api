@@ -1,5 +1,4 @@
-"""Cuentas de las pestañas "Dólar de equilibrio", "Sensibilidad al riesgo país" y "Riesgo país" de Rendimientos. Información histórica o de
-equilibrio, no recomendaciones. Funciones puras (sin base de datos) salvo la descarga del riesgo país, para poder probarlas con datos armados."""
+"""Calculations for exchange rate, inflation and country risk views."""
 
 import logging
 import math
@@ -14,15 +13,13 @@ from .financial_utils import ARGENTINADATOS_DOLARES_URL, ARGENTINADATOS_RIESGO_P
 
 logger = logging.getLogger("rentafy.curvas_macro")
 
-# --- Riesgo país (serie diaria de ArgentinaDatos) ---------------------------------------------------------------------------------------
 _CACHE_SEG = 6 * 3600
 _cache: dict = {"hasta": 0.0, "serie": []}
 _candado = threading.Lock()
 
 
 def serie_riesgo_pais() -> list[tuple[date, float]]:
-    """Serie completa (desde 1999) de riesgo país en puntos básicos, ordenada por fecha. Se baja una vez cada 6 horas; si la fuente falla
-    devuelve lo último que se tuvo (o una lista vacía): es contexto, no debe romper la pantalla."""
+    """Full country risk series, cached."""
     ahora = time.monotonic()
     with _candado:
         if ahora < _cache["hasta"] and _cache["serie"]:
@@ -45,14 +42,12 @@ def serie_riesgo_pais() -> list[tuple[date, float]]:
         return _cache["serie"]
 
 
-# --- Dólar MEP y CCL (series diarias de ArgentinaDatos, cotización de venta) -------------------------------------------------------------
 _CASAS = {"mep": "bolsa", "ccl": "contadoconliqui", "oficial": "oficial"}
 _cache_dolar: dict[str, dict] = {k: {"hasta": 0.0, "serie": []} for k in _CASAS}
 
 
 def serie_dolar(clave: str) -> list[tuple[date, float]]:
-    """Serie diaria (venta) del dólar MEP (`mep`, casa «bolsa») o CCL (`ccl`, casa «contadoconliqui»), ordenada por fecha. Caché de 3 horas;
-    si la fuente falla devuelve lo último que se tuvo (o una lista vacía)."""
+    """Daily MEP or CCL series."""
     ahora = time.monotonic()
     memoria = _cache_dolar[clave]
     with _candado:
@@ -79,7 +74,7 @@ def serie_dolar(clave: str) -> list[tuple[date, float]]:
 
 
 def unir_dolares(mep: list[tuple[date, float]], ccl: list[tuple[date, float]], desde: date, oficial: list[tuple[date, float]] | None = None) -> list[dict]:
-    """Una fila por fecha desde `desde`, con el MEP y el CCL de ese día (None si alguno no cotizó). Si se pasa la serie del oficial, cada fila suma también `oficial`."""
+    """Merges MEP and CCL into one row per date."""
     por_fecha: dict[date, dict] = {}
     for f, v in mep:
         if f >= desde:
@@ -96,14 +91,12 @@ def unir_dolares(mep: list[tuple[date, float]], ccl: list[tuple[date, float]], d
     return [por_fecha[f] for f in sorted(por_fecha)]
 
 
-# --- Inflación (IPC mensual e interanual, ArgentinaDatos) ---------------------------------------------------------------------------------
 _URL_INFLACION = "https://api.argentinadatos.com/v1/finanzas/indices"
 _cache_inflacion: dict[str, dict] = {k: {"hasta": 0.0, "serie": []} for k in ("inflacion", "inflacionInteranual")}
 
 
 def serie_inflacion(clave: str) -> list[tuple[date, float]]:
-    """IPC mensual (`inflacion`) o variación interanual (`inflacionInteranual`), en %, por mes (fecha = último día del mes). Caché de 12 horas;
-    si la fuente falla devuelve lo último que se tuvo (o una lista vacía)."""
+    """Monthly or yearly CPI series."""
     ahora = time.monotonic()
     memoria = _cache_inflacion[clave]
     with _candado:
@@ -128,7 +121,7 @@ def serie_inflacion(clave: str) -> list[tuple[date, float]]:
 
 
 def unir_inflacion(mensual: list[tuple[date, float]], interanual: list[tuple[date, float]], desde: date) -> list[dict]:
-    """Una fila por mes desde `desde`, con el IPC del mes y la variación interanual (None si falta alguno)."""
+    """Merges both CPI series by month."""
     por_mes: dict[date, dict] = {}
     for f, v in mensual:
         if f >= desde:
@@ -140,25 +133,19 @@ def unir_inflacion(mensual: list[tuple[date, float]], interanual: list[tuple[dat
 
 
 def inflacion_de_equilibrio(tir_real: float, tir_nominal: float) -> tuple[float, float]:
-    """Inflación (anual %, mensual %) que iguala a un bono CER (tasa real `tir_real`, %) con una tasa fija en pesos del mismo plazo
-    (`tir_nominal`, % anual efectivo): (1 + nominal) / (1 + real) − 1, y su equivalente mensual compuesto."""
+    """Inflation that equals a CER bond with a fixed rate."""
     anual = ((1 + tir_nominal / 100) / (1 + tir_real / 100) - 1) * 100
     mensual = ((1 + anual / 100) ** (1 / 12) - 1) * 100 if anual > -100 else float("nan")
     return anual, mensual
 
 
-# --- Dólar de equilibrio ----------------------------------------------------------------------------------------------------------------
 def suba_del_dolar_para_igualar(tir_anual: float, plazo_dias: int) -> float:
-    """Suba (%) que tiene que tener el dólar hasta el vencimiento para que comprar dólares rinda lo mismo que el bono en pesos, dada su TIR
-    anual efectiva (%) y su plazo."""
+    """Dollar rise needed for buying dollars to match a peso yield."""
     return ((1 + tir_anual / 100) ** (plazo_dias / 365) - 1) * 100
 
 
-# --- Sensibilidad al riesgo país --------------------------------------------------------------------------------------------------------
 VENTANA_SENSIBILIDAD_DIAS = 730
 MINIMO_OBSERVACIONES = 120
-# Un cupón o una amortización hace caer el precio de golpe sin que haya pasado nada en el mercado: se descartan los movimientos que se
-# alejan más de esto (en desvíos robustos) de lo típico, y cualquier variación diaria de más de 15 %.
 CORTE_ATIPICOS = 6.0
 VARIACION_MAXIMA = 0.15
 
@@ -166,9 +153,7 @@ VARIACION_MAXIMA = 0.15
 def sensibilidad_al_riesgo_pais(
     precios: list[tuple[date, float]], riesgo_pais: dict[date, float]
 ) -> dict | None:
-    """Regresión de la variación diaria (logarítmica) del precio contra el cambio diario del riesgo país, sobre las fechas que tienen las
-    dos series. Devuelve la caída aproximada del precio (%) por cada +100 pb de riesgo país (`porCada100pb`, negativa cuando el precio baja),
-    el R² y la cantidad de observaciones; None si hay menos de MINIMO_OBSERVACIONES."""
+    """Regression of daily price changes on country risk changes."""
     comunes = [(f, p, riesgo_pais[f]) for f, p in sorted(precios) if f in riesgo_pais and p > 0]
     pares = []
     for (_, p0, r0), (_, p1, r1) in zip(comunes, comunes[1:]):

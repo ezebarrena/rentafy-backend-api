@@ -1,4 +1,4 @@
-"""Tests del relleno de TIR (tir_externo.py:completar_tir_faltante), con una base SQLite en memoria y la fuente externa reemplazada."""
+"""Tests of the missing yield filling."""
 
 from datetime import date, timedelta
 
@@ -61,7 +61,7 @@ def test_si_la_fuente_falla_se_arrastra_la_ultima_tir_de_los_ultimos_dias():
     def cuerpo():
         r = tir_externo.completar_tir_faltante(db)
         assert r["arrastrados"] == 1 and r["sinFuente"] == 0
-        assert db.query(Cotizacion).filter(Cotizacion.fecha == date.today()).one().tir == 39.0  # la más reciente, no la más vieja
+        assert db.query(Cotizacion).filter(Cotizacion.fecha == date.today()).one().tir == 39.0
 
     _con_fuente(lambda t: None, cuerpo)
 

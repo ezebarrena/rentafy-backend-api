@@ -1,14 +1,4 @@
-"""Códigos de un solo uso por mail (verificación de cuenta y recuperación de contraseña).
-
-Reglas de seguridad:
-- 6 dígitos generados con `secrets` (aleatorio criptográfico), vigentes VIGENCIA y válidos para UN solo uso.
-- Se guarda un HMAC-SHA256 del código atado al usuario y al propósito (con JWT_SECRET como clave), nunca el código:
-  quien lea la base no puede usarlo, y un código de verificación no sirve para recuperar la contraseña.
-- Máximo MAX_INTENTOS equivocaciones por código: al llegar, el código se descarta y hay que pedir uno nuevo (con 10^6
-  combinaciones y 5 intentos no se puede adivinar probando).
-- No se emite un código nuevo antes de ESPERA_REENVIO desde el último: evita que alguien use el servicio para llenar de
-  mails el correo de un tercero.
-"""
+"""One-time email codes for account verification and password reset."""
 
 import hashlib
 import hmac
@@ -38,13 +28,12 @@ def _fila(db: Session, usuario: Usuario, proposito: str) -> CodigoEmail | None:
 
 
 def pendiente(db: Session, usuario: Usuario, proposito: str) -> bool:
-    """Hay un código emitido y sin usar (para la verificación: la cuenta todavía no confirmó su mail)."""
+    """Whether there is an unused code issued."""
     return _fila(db, usuario, proposito) is not None
 
 
 def emitir(db: Session, usuario: Usuario, proposito: str, ahora: datetime | None = None) -> str | None:
-    """Genera un código nuevo (reemplaza el anterior) y lo devuelve en claro, para mandarlo por mail. Devuelve None si
-    todavía no pasó ESPERA_REENVIO desde el último: en ese caso no se cambia nada."""
+    """Generates a new code and returns it for emailing."""
     ahora = ahora or datetime.utcnow()
     fila = _fila(db, usuario, proposito)
     if fila is not None and ahora - fila.enviado_en < ESPERA_REENVIO:
@@ -67,8 +56,7 @@ def descartar(db: Session, usuario: Usuario, proposito: str) -> None:
 
 
 def verificar(db: Session, usuario: Usuario, proposito: str, codigo: str, ahora: datetime | None = None) -> bool:
-    """True si el código es el vigente. Si es correcto lo consume (no sirve una segunda vez); si no, suma un intento y,
-    al llegar a MAX_INTENTOS o vencerse, lo descarta."""
+    """Validates and consumes a code, counting failed attempts."""
     ahora = ahora or datetime.utcnow()
     fila = _fila(db, usuario, proposito)
     if fila is None:

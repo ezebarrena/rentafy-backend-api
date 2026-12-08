@@ -1,4 +1,4 @@
-"""Tests del nombre, apellido y avatar del perfil (límites de largo y PUT /auth/me/nombre), con SQLite en memoria."""
+"""Tests of profile name and avatar."""
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -48,8 +48,8 @@ def test_avatar_se_guarda_se_cambia_y_se_borra():
     r = auth.actualizar_nombre(UsuarioNombreUpdate(nombre="Facundo", apellido="Camilotto", avatar="  Fede_12  "), u, db)
     assert r.avatar == "Fede_12"
     assert auth.actualizar_nombre(UsuarioNombreUpdate(nombre="Facundo", apellido="Camilotto", avatar="Otro"), u, db).avatar == "Otro"
-    assert auth.actualizar_nombre(UsuarioNombreUpdate(nombre="Facundo", apellido="Camilotto"), u, db).avatar == "Otro"  # sin el campo, no lo pisa
-    assert auth.actualizar_nombre(UsuarioNombreUpdate(nombre="Facundo", apellido="Camilotto", avatar="   "), u, db).avatar is None  # vacío lo borra
+    assert auth.actualizar_nombre(UsuarioNombreUpdate(nombre="Facundo", apellido="Camilotto"), u, db).avatar == "Otro"
+    assert auth.actualizar_nombre(UsuarioNombreUpdate(nombre="Facundo", apellido="Camilotto", avatar="   "), u, db).avatar is None
 
 
 def test_avatar_de_mas_de_10_caracteres_se_rechaza():
@@ -60,7 +60,7 @@ def test_avatar_de_mas_de_10_caracteres_se_rechaza():
         assert False, "tenía que rechazarlo"
     except HTTPException as e:
         assert e.status_code == 422
-    assert auth._to_out(u).avatar == "a" * 10  # no quedó pisado
+    assert auth._to_out(u).avatar == "a" * 10
 
 
 def _registro_invalido(**campos):
@@ -94,11 +94,11 @@ def test_registro_limita_el_correo():
 
 
 def test_password_nueva_exige_8_caracteres_mayuscula_minuscula_y_numero():
-    assert _registro_invalido(password="Abc123")  # corta
-    assert _registro_invalido(password="abcdefg1")  # sin mayúscula
-    assert _registro_invalido(password="ABCDEFG1")  # sin minúscula
-    assert _registro_invalido(password="Abcdefgh")  # sin número
-    assert _registro_invalido(password="Abcdef1" + "a" * 70)  # más de 72
+    assert _registro_invalido(password="Abc123")
+    assert _registro_invalido(password="abcdefg1")
+    assert _registro_invalido(password="ABCDEFG1")
+    assert _registro_invalido(password="Abcdefgh")
+    assert _registro_invalido(password="Abcdef1" + "a" * 70)
     assert not _registro_invalido(password="Abcdefg1")
 
 
@@ -157,7 +157,6 @@ def test_eliminar_cuenta_borra_al_usuario_y_todos_sus_datos():
         )
     db.commit()
 
-    # sin la palabra de confirmación no se borra nada
     try:
         auth.eliminar_cuenta(EliminarCuentaIn(confirmacion="no"), u, db)
         assert False
@@ -169,7 +168,7 @@ def test_eliminar_cuenta_borra_al_usuario_y_todos_sus_datos():
     for modelo in (PerfilInversorHistorial, PlazoInversionHistorial, Favorito, PlanUsuario, AvatarUsuario, Notificacion, CodigoEmail):
         col = modelo.usuario_id
         assert db.query(modelo).filter(col == u.id).count() == 0, modelo.__name__
-        assert db.query(modelo).filter(col == otro.id).count() == 1, modelo.__name__  # lo de los demás no se toca
+        assert db.query(modelo).filter(col == otro.id).count() == 1, modelo.__name__
     assert db.query(Usuario).filter(Usuario.id == u.id).count() == 0
     assert db.query(Usuario).filter(Usuario.id == otro.id).count() == 1
 
@@ -186,7 +185,7 @@ def test_registro_exige_aceptar_los_terminos_y_deja_constancia():
         assert False
     except HTTPException as e:
         assert e.status_code == 400
-    assert db.query(Usuario).filter(Usuario.email == "ana@x.com").count() == 0  # sin aceptación no se crea nada
+    assert db.query(Usuario).filter(Usuario.email == "ana@x.com").count() == 0
     auth.registrar(UsuarioRegistro(**base, aceptaTerminos=True), BackgroundTasks(), db)
     u = db.query(Usuario).filter(Usuario.email == "ana@x.com").one()
     c = db.query(ConsentimientoUsuario).filter(ConsentimientoUsuario.usuario_id == u.id).one()

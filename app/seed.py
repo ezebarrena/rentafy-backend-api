@@ -1,11 +1,4 @@
-"""Carga inicial de datos de desarrollo.
-
-Puerto 1:1 de rentafy-frontend/src/data/instruments.ts: mismos 19 tickers, mismas variables
-de mercado y mismos factores de score, para que cuando el frontend migre de datos mock a este
-backend el resultado visual no cambie. En producción estos datos provendrían de las APIs
-externas descriptas en chapter04.tex (compararfondos.com.ar, data912, ArgentinaDatos), no de
-un seed estático.
-"""
+"""Development seed data."""
 
 from datetime import date
 
@@ -18,7 +11,6 @@ from .scoring import PESOS_PERFIL
 MODELO_ID = "v1.4.0"
 FECHA_CALCULO = date(2026, 8, 25)
 
-# Cada tupla: (datos del instrumento, factores [rendimiento, riesgo, liquidez, estabilidad], capitalizacion)
 SEEDS: list[tuple[dict, list[float | None], bool]] = [
     (
         dict(ticker="S16S6", nombre="Letra Capitalizable Set. 2026", tipo="LECAP", subtipo=None, moneda="ARS",
@@ -183,7 +175,7 @@ FUENTES = ["compararfondos.com.ar", "Data912", "ArgentinaDatos"]
 
 def seed_if_empty(db: Session) -> None:
     if db.query(Instrumento).first() is not None:
-        return  # ya sembrado
+        return
 
     modelo = Modelo(id=MODELO_ID, publicado_en=FECHA_CALCULO, activo=True)
     db.add(modelo)

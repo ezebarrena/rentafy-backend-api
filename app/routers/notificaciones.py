@@ -1,5 +1,4 @@
-"""Notificaciones del usuario (plan Pro): lista cronológica, contador de no leídas y marcar como leídas. Las genera notificaciones.py una vez por día
-(ver scheduler.py); `POST /notificaciones/generar` las genera a mano (solo admin, para probar)."""
+"""Notification endpoints (Pro)."""
 
 from datetime import datetime, timedelta
 
@@ -13,7 +12,7 @@ from ..models_no_financiera import Notificacion, Usuario
 from ..notificaciones import HORAS_VIGENCIA, TIPO_DESTACADO
 from ..schemas import ContadorNotificaciones, NotificacionesPagina, NotificacionOut
 
-router = APIRouter(prefix="/notificaciones", tags=["notificaciones"])  # cada ruta pide require_pro; /generar pide admin
+router = APIRouter(prefix="/notificaciones", tags=["notificaciones"])
 
 
 def _out(n: Notificacion) -> NotificacionOut:
@@ -23,10 +22,8 @@ def _out(n: Notificacion) -> NotificacionOut:
 
 
 def _visibles(db: Session, usuario: Usuario) -> ConsultaSQL:
-    """Las notificaciones del usuario que corresponde mostrar: las de un instrumento solo mientras siga en sus favoritos (si lo saca, sus avisos viejos
-    dejan de verse, y si lo vuelve a agregar vuelven); los activos destacados son justamente de instrumentos que no sigue, así que se muestran siempre."""
+    """Notifications that should be shown to the user."""
     favoritos = [f.instrumento_ticker for f in usuario.favoritos]
-    # Además, un aviso solo se ve durante HORAS_VIGENCIA (24 h) desde que se generó.
     desde = datetime.utcnow() - timedelta(hours=HORAS_VIGENCIA)
     return db.query(Notificacion).filter(
         Notificacion.usuario_id == usuario.id, Notificacion.creado_en >= desde, or_(Notificacion.tipo == TIPO_DESTACADO, Notificacion.ticker.in_(favoritos))
@@ -45,7 +42,7 @@ def listar(
     usuario: Usuario = Depends(require_pro),
     db: Session = Depends(get_db_no_financiera),
 ):
-    """Las más nuevas primero."""
+    """Newest first."""
     consulta = _visibles(db, usuario)
     if solo_no_leidas:
         consulta = consulta.filter(Notificacion.leida_en.is_(None))
@@ -74,7 +71,7 @@ def generar(
     db_financiera: Session = Depends(get_db_financiera),
     db_no_financiera: Session = Depends(get_db_no_financiera),
 ):
-    """Solo admin: genera ahora las notificaciones de todos los usuarios Pro (lo mismo que hace el job de las 18:20)."""
+    """Admin: generates the notifications now."""
     return notificaciones.generar(db_financiera, db_no_financiera)
 
 

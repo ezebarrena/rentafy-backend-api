@@ -1,9 +1,4 @@
-"""Rendimiento total de un instrumento en una ventana de fechas: variación de precio MÁS lo cobrado en cupones y amortizaciones.
-
-Es la misma medida (y las mismas protecciones) que usa la auditoría del Score en rentafy-servicioIA: un precio que salta más de
-UMBRAL_SALTO_DIARIO de un día al otro sin un pago que lo explique se considera un dato dudoso y no se usa, y se exige historia
-de precios al comienzo de la ventana. Todo el cálculo es puro (recibe listas, no toca la base) para poder probarlo aislado.
-"""
+"""Total return over a window: price change plus cash received."""
 
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -12,27 +7,20 @@ from statistics import median
 from . import referencias
 
 VENTANAS_DIAS = {"7d": 7, "14d": 14, "1m": 30, "3m": 90, "6m": 180, "1y": 365}
-# El precio de arranque puede ser de hasta estos días antes del inicio (fines de semana, feriados).
 TOLERANCIA_INICIO_DIAS = 5
-# Si el último precio es más viejo que esto respecto del fin de la ventana, el instrumento no está cotizando.
 MAX_ANTIGUEDAD_FIN_DIAS = 7
 UMBRAL_SALTO_DIARIO = 0.20
-# Un movimiento de un día muy grande PARA ESE INSTRUMENTO que al día siguiente se revierte (al menos la mitad) es casi seguro
-# un error del dato (un precio mal cargado que se corrige), no una caída real: no llega al umbral de arriba pero igual
-# distorsiona el rendimiento, sobre todo si cae justo en el inicio o el fin de la ventana. "Muy grande" es relativo: una LECAP
-# casi no se mueve de un día al otro (un 3% ya es raro) y un bono en dólares sí. El umbral es MULTIPLO_DE_LO_NORMAL veces el
-# movimiento diario típico del instrumento en la ventana, con un piso y un tope.
 PISO_SALTO_QUE_SE_REVIERTE = 0.015
 TOPE_SALTO_QUE_SE_REVIERTE = 0.08
 MULTIPLO_DE_LO_NORMAL = 8.0
 FRACCION_QUE_SE_REVIERTE = 0.5
-MAX_HUECO_DIAS = 5  # entre dos precios más separados que esto no se evalúa el salto (pudo pasar de todo)
+MAX_HUECO_DIAS = 5
 MINIMO_PARA_MEDIANA = 3
 
 
 @dataclass
 class Rendimiento:
-    estado: str  # ok | sin_historia | dato_dudoso | sin_dolar
+    estado: str
     retorno: float | None = None
     desde: date | None = None
     hasta: date | None = None
@@ -54,9 +42,7 @@ def calcular(
     fin: date,
     mep: list[tuple[date, float]] | None = None,
 ) -> Rendimiento:
-    """`precios`: (fecha, precio) ordenados, sin los marcados como "stale". `flujos`: (fecha, importe por unidad) de cupones y
-    amortizaciones. Si se pasa `mep` (serie del dólar), el rendimiento se calcula en PESOS: el precio y cada pago en dólares se
-    convierten con el MEP de su fecha. Sin `mep`, el rendimiento queda en la moneda del instrumento."""
+    """Computes the total return from prices and cash flows."""
     final = _vigente(precios, fin)
     if final is None or (fin - final[0]).days > MAX_ANTIGUEDAD_FIN_DIAS:
         return Rendimiento("sin_historia")
@@ -71,8 +57,6 @@ def calcular(
         if f0 < f <= f1:
             pagos[f] = pagos.get(f, 0.0) + importe
 
-    # Salto diario sospechoso (con el pago del día incluido, para que un cupón no se lea como una suba). Se mira también el
-    # precio anterior al arranque: un error justo en el primer día de la ventana se ve en el movimiento que lo precede.
     previos = [(f, p) for f, p in precios if f < f0]
     tramo = ([previos[-1]] if previos else []) + [(f, p) for f, p in precios if f0 <= f <= f1]
     cambios: list[float | None] = []
@@ -113,7 +97,7 @@ def calcular(
 
 
 def mediana(valores: list[float]) -> float | None:
-    """Mediana, o None si hay menos de MINIMO_PARA_MEDIANA valores (con tan pocos no representa al tipo)."""
+    """Median, or None with too few values."""
     return float(median(valores)) if len(valores) >= MINIMO_PARA_MEDIANA else None
 
 

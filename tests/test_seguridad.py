@@ -1,4 +1,4 @@
-"""Tests del límite de solicitudes y las cabeceras de seguridad (app/seguridad.py, RNF-16)."""
+"""Tests of rate limiting and security headers."""
 
 import asyncio
 
@@ -19,7 +19,7 @@ async def _inner(scope, receive, send):
 
 
 def _llamar(app, metodo="GET", ruta="/instrumentos", headers=None, par=("127.0.0.1", 5000)):
-    """Una solicitud HTTP directa al middleware: (status, cabeceras en minúscula)."""
+    """Sends one request directly to the middleware."""
     resultado = {}
 
     async def send(mensaje):
@@ -49,8 +49,8 @@ def test_limitador_permite_hasta_el_tope_y_despues_bloquea():
     lim = Limitador(60)
     assert [lim.permitir("ip", 3, ahora=t)[0] for t in (0, 1, 2)] == [True, True, True]
     ok, espera = lim.permitir("ip", 3, ahora=3)
-    assert not ok and 56 <= espera <= 58  # recién puede volver cuando sale la primera, a los 60 s
-    assert lim.permitir("otra", 3, ahora=3)[0]  # cada IP tiene su propio contador
+    assert not ok and 56 <= espera <= 58
+    assert lim.permitir("otra", 3, ahora=3)[0]
 
 
 def test_limitador_vuelve_a_permitir_cuando_pasa_la_ventana():
@@ -63,20 +63,20 @@ def test_limitador_vuelve_a_permitir_cuando_pasa_la_ventana():
 
 def test_limitador_no_cuenta_lo_rechazado_y_olvida_las_ip_inactivas():
     lim = Limitador(10)
-    lim._ultima_limpieza = 0.0  # los tiempos del test son sintéticos (arrancan en 0), no el reloj real
+    lim._ultima_limpieza = 0.0
     for t in range(5):
-        lim.permitir("ip", 2, ahora=t)  # 2 permitidas, 3 rechazadas
-    assert lim.permitir("ip", 2, ahora=10.5)[0]  # la rechazada no extendió el bloqueo
+        lim.permitir("ip", 2, ahora=t)
+    assert lim.permitir("ip", 2, ahora=10.5)[0]
     lim.permitir("vieja", 5, ahora=0)
-    lim.permitir("nueva", 5, ahora=100)  # dispara la limpieza
+    lim.permitir("nueva", 5, ahora=100)
     assert "vieja" not in lim._golpes
 
 
 def test_ip_cliente_confia_en_la_cabecera_solo_si_viene_de_nginx():
-    assert ip_cliente(_request(par=("203.0.113.9", 1), headers={"X-Real-IP": "1.2.3.4"})) == "203.0.113.9"  # un cliente directo no puede falsearla
+    assert ip_cliente(_request(par=("203.0.113.9", 1), headers={"X-Real-IP": "1.2.3.4"})) == "203.0.113.9"
     assert ip_cliente(_request(headers={"X-Real-IP": "198.51.100.7"})) == "198.51.100.7"
-    assert ip_cliente(_request(headers={"X-Forwarded-For": "6.6.6.6, 198.51.100.7"})) == "198.51.100.7"  # lo anterior lo inventó el cliente
-    assert ip_cliente(_request()) is None  # loopback sin cabeceras: no se sabe quién es
+    assert ip_cliente(_request(headers={"X-Forwarded-For": "6.6.6.6, 198.51.100.7"})) == "198.51.100.7"
+    assert ip_cliente(_request()) is None
 
 
 def test_rutas_de_acceso():
@@ -90,14 +90,14 @@ def test_el_middleware_responde_429_con_retry_after_al_pasar_el_tope_general():
     assert [_llamar(app, headers=cab)[0] for _ in range(3)] == [200, 200, 200]
     status, headers = _llamar(app, headers=cab)
     assert status == 429 and int(headers["retry-after"]) >= 1
-    assert _llamar(app, headers={"X-Real-IP": "198.51.100.8"})[0] == 200  # otra IP sigue pasando
+    assert _llamar(app, headers={"X-Real-IP": "198.51.100.8"})[0] == 200
 
 
 def test_las_rutas_de_acceso_tienen_un_tope_propio_mas_bajo():
     app = _app(general=100, acceso=2)
     cab = {"X-Real-IP": "198.51.100.7"}
     assert [_llamar(app, "POST", "/auth/login", cab)[0] for _ in range(3)] == [200, 200, 429]
-    assert _llamar(app, "GET", "/instrumentos", cab)[0] == 200  # lo demás no se ve afectado por el tope de acceso
+    assert _llamar(app, "GET", "/instrumentos", cab)[0] == 200
 
 
 def test_no_limita_preflight_salud_ni_conexiones_sin_ip_conocida():
@@ -105,7 +105,7 @@ def test_no_limita_preflight_salud_ni_conexiones_sin_ip_conocida():
     cab = {"X-Real-IP": "198.51.100.7"}
     assert [_llamar(app, "OPTIONS", "/auth/login", cab)[0] for _ in range(5)] == [200] * 5
     assert [_llamar(app, "GET", "/", cab)[0] for _ in range(5)] == [200] * 5
-    assert [_llamar(app, "GET", "/instrumentos")[0] for _ in range(5)] == [200] * 5  # loopback sin cabecera: no limitar a todos juntos
+    assert [_llamar(app, "GET", "/instrumentos")[0] for _ in range(5)] == [200] * 5
 
 
 def test_se_puede_desactivar_por_configuracion():

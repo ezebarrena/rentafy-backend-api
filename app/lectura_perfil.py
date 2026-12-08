@@ -1,25 +1,21 @@
-"""Lectura de un instrumento para el perfil y el horizonte del usuario: veredicto en tres niveles y una o dos razones.
+"""Profile-specific reading of an instrument: verdict and reasons."""
 
-El resumen de Instrumento.resumen (ver rentafy-servicioIA/app/perfiles/) se genera una vez por activo y no sabe nada de quién lo mira. Esta lectura se arma al
-pedirla, con el MISMO cálculo que el Score (scoring.py), así que lo que dice el texto es exactamente lo que movió el número. Todo el texto es fijo
-(plantillas), sin generación libre, igual criterio que el resumen: lo único que decide qué se cuenta son los números.
-"""
+from datetime import date
 
 from .scoring import AjusteHorizonte, BANDA_ANIOS, PESOS_PERFIL, aplicar_ajuste
 from .schemas import LecturaPerfil, Moneda, PerfilInversor, PlazoInversion, RetornoEsperado
 
-UMBRAL_RECOMENDABLE = 70  # Score final desde el cual puede ser "recomendable" (si el ajuste no lo castigó mucho)
+UMBRAL_RECOMENDABLE = 70
 UMBRAL_NO_RECOMENDABLE = 40
-AJUSTE_FUERTE = 8  # puntos de ajuste negativo a partir de los cuales no se lo puede llamar "recomendable"
+AJUSTE_FUERTE = 8
 AJUSTE_MUY_FUERTE = 15
-DIAS_SIN_COTIZAR_AVISO = 3  # días corridos sin cotización nueva a partir de los cuales se avisa
+DIAS_SIN_COTIZAR_AVISO = 3
+MAX_DIAS_ENTRE_RUEDAS = 5
 
-# Horizonte con el que se hace la cuenta del retorno esperado (el Score usa bandas, ver scoring.BANDA_ANIOS; acá hace falta un número).
 HORIZONTE_REPRESENTATIVO_ANIOS: dict[str, float] = {"corto": 0.5, "mediano": 2.0, "largo": 5.0}
 _HORIZONTE_TEXTO = {"corto": "corto plazo (hasta 1 año)", "mediano": "mediano plazo (1 a 3 años)", "largo": "largo plazo (más de 3 años)"}
 _HORIZONTE_CORTO = {"corto": "corto plazo", "mediano": "mediano plazo", "largo": "largo plazo"}
 
-# Por qué un tipo de activo encaja (o no) con un perfil. Solo las combinaciones donde la tabla de afinidad de scoring.py inclina el Score.
 _MOTIVO_AFINIDAD: dict[tuple[str, str], str] = {
     ("conservador", "LECAP"): "es una letra de tasa fija y corto plazo: busca ganarle al plazo fijo con poco riesgo, que es lo que apunta un perfil conservador",
     ("conservador", "BONCAP"): "es un bono capitalizable en pesos de corto plazo: busca ganarle al plazo fijo con poco riesgo, que es lo que apunta un perfil conservador",
@@ -89,7 +85,7 @@ def _razon_plazo(plazo: PlazoInversion, aj: AjusteHorizonte) -> str | None:
 
 
 def _razon_factor(perfil: PerfilInversor, factores: dict[str, float | None]) -> str | None:
-    """El factor al que más peso le da el perfil (entre los calculados), si es claramente alto o bajo."""
+    """Reason from the factor the profile weighs most."""
     pesos = PESOS_PERFIL[perfil]
     candidatos = [(getattr(pesos, k), k, v) for k, v in factores.items() if v is not None]
     if not candidatos:
@@ -129,8 +125,6 @@ def armar_lectura(
     final = aplicar_ajuste(base, ajuste)
     total = final - base
     veredicto = veredicto_de(final, total)
-    # Restricciones de operabilidad (liquidez baja, precio sin actualizar): un activo que no se puede vender o no tiene precio reciente no puede ser
-    # "recomendable" por buen Score que tenga; el Score no cambia, pero el veredicto baja a "aceptable" (valor interno con_reservas) y la razón va primero.
     restricciones = restricciones or []
     if restricciones and veredicto == "recomendable":
         veredicto = "con_reservas"
@@ -157,9 +151,7 @@ def armar_retorno_esperado(
     moneda: Moneda,
     plazo: PlazoInversion,
 ) -> RetornoEsperado | None:
-    """Retorno a tu horizonte = (1 + TIR)^años − 1, con los años hasta el horizonte o hasta el vencimiento si es antes. Es aritmética con la TIR de HOY
-    (supone que el emisor cumple y que la tasa no cambia), no una predicción: el modelo de oportunidades mostró que predecir el retorno es otra cosa.
-    BONCER cotiza en tasa real: se usa la TIR real más la inflación esperada del REM cuando está disponible. None sin TIR, o si vence en días."""
+    """Expected return up to the user's horizon or maturity."""
     tasa = tir_nominal_estimada if (subtipo == "BONCER" and tir_nominal_estimada is not None) else tir
     if tasa is None or anios < 0.03 or tasa <= -99:
         return None
@@ -188,8 +180,16 @@ def armar_retorno_esperado(
     )
 
 
+def dias_sin_cotizar(fecha_calculo: date, fecha_cotizacion: date, ultima_rueda: date | None) -> int:
+    """Quote age against the latest market session, so weekends and holidays do not count."""
+    referencia = fecha_calculo
+    if ultima_rueda and (fecha_calculo - ultima_rueda).days <= MAX_DIAS_ENTRE_RUEDAS:
+        referencia = ultima_rueda
+    return max(0, (referencia - fecha_cotizacion).days)
+
+
 def restricciones_operativas(liquidez: str | None, precio_stale: bool, dias_sin_cotizar: int) -> list[str]:
-    """Razones por las que el instrumento, aunque tenga buen Score, no se puede operar con confianza hoy."""
+    """Reasons why an instrument cannot be traded reliably today."""
     r: list[str] = []
     if dias_sin_cotizar >= DIAS_SIN_COTIZAR_AVISO:
         r.append(f"No tiene cotización reciente (hace {dias_sin_cotizar} días): el precio que ves puede no ser el de hoy.")

@@ -1,15 +1,13 @@
-"""Regresión logarítmica TIR = a + b·ln(duration) por mínimos cuadrados: UNA sola implementación para todas las curvas del backend (curvas por grupo, inflación de equilibrio y evolución de la curva).
-
-Sin numpy (no es una dependencia del backend): son un puñado de sumas."""
+"""Shared logarithmic regression."""
 
 import math
 from typing import Optional
 
-Ajuste = tuple[float, float, float]  # (a, b, r²)
+Ajuste = tuple[float, float, float]
 
 
 def ajuste_logaritmico(puntos: list[tuple[float, float]]) -> Optional[Ajuste]:
-    """(a, b, r²) de `y = a + b·ln(x)` para puntos (x, y) con x > 0, sin redondear. None si no hay puntos o no varían (todos los x o todos los y iguales)."""
+    """Fits y = a + b·ln(x); returns (a, b, r²) or None."""
     if not puntos:
         return None
     xs = [math.log(x) for x, _ in puntos]
@@ -28,7 +26,7 @@ def ajuste_logaritmico(puntos: list[tuple[float, float]]) -> Optional[Ajuste]:
 
 
 def ajustar_curva(puntos: list[tuple[float, float]]) -> Optional[Ajuste]:
-    """Lo mismo, redondeado a 4 decimales: es lo que devuelven las curvas por grupo y la inflación de equilibrio."""
+    """Same fit rounded to 4 decimals."""
     ajuste = ajuste_logaritmico(puntos)
     if ajuste is None:
         return None

@@ -1,8 +1,4 @@
-"""Exporta a JSON los Scores de hoy de todos los instrumentos activos en las 9 combinaciones perfil × plazo, con su desglose (Score base, afinidad, descalce, Score final) y el veredicto
-tal como lo ve el usuario (incluidas las restricciones operativas). SOLO LECTURA. Lo usa rentafy-servicioIA/scripts/armar_excel_scores.py para armar el documento de prueba.
-
-    python -m scripts.exportar_scores_json salida.json
-"""
+"""Exports today's Scores to JSON."""
 
 import json
 import sys

@@ -1,9 +1,4 @@
-"""Paridad entre la fórmula del Score del producto (app/scoring.py) y la copia única del servicio de IA (rentafy-servicioIA/app/composicion.py).
-
-Son dos códigos independientes (cada servicio tiene su propio venv y su despliegue), así que la única forma de garantizar UNA sola versión es compararlos: acá se carga
-composicion.py por ruta (es un módulo puro: su núcleo escalar no tiene dependencias, y la versión vectorizada con numpy se prueba contra él en el servicio de IA) y se recorre una grilla de factores, pesos, perfiles, plazos, tipos de activo y vencimientos. Si alguien cambia una
-fórmula, una tabla de afinidad o un tope sin cambiar la otra, esta prueba falla. Se omite si el servicio de IA no está al lado (ej. un despliegue solo del backend).
-"""
+"""Parity between the product Score formula and the AI service copy."""
 
 import importlib.util
 import itertools
@@ -22,7 +17,7 @@ FACTORES = [
     (80.0, 60.0, 40.0, 20.0),
     (None, 60.0, 40.0, 20.0),
     (80.0, 60.0, 40.0, None),
-    (None, 60.0, 40.0, None),  # 2 ausentes: el producto no muestra Score
+    (None, 60.0, 40.0, None),
     (10.0, 0.0, 100.0, 55.5),
     (None, None, None, None),
 ]

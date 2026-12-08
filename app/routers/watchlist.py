@@ -1,10 +1,4 @@
-"""RF-50 a RF-52: lista de seguimiento (favoritos) para usuarios con sesión iniciada.
-
-Favorito vive en la base no financiera; Instrumento vive en la financiera. Al no haber una
-FK real entre ambas, el "join" se resuelve acá mismo, a mano, en dos pasos: primero se trae
-la lista de tickers favoritos desde la base no financiera, y después se consulta el detalle
-de esos tickers en la financiera — el mismo patrón que la tesis describe para
-PERFIL_INVERSOR <-> PESO_PERFIL."""
+"""Watchlist (favorites) endpoints."""
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -29,10 +23,6 @@ def obtener_watchlist(
 ):
     tickers = [f.instrumento_ticker for f in usuario.favoritos]
     instrumentos = db_financiera.query(Instrumento).filter(Instrumento.ticker.in_(tickers)).all()
-    # Antes de esto, to_list_item() se llamaba sin cot=/sc=, así que caía al fallback vía
-    # instrumento.cotizaciones/instrumento.scores (relationship) — un N+1 real: cada acceso
-    # dispara una query lazy-load que trae el HISTORIAL COMPLETO del ticker solo para quedarse
-    # con el más reciente en Python. Mismo patrón batch que ya usan instrumentos.py/rankings.py.
     cotizaciones = ultimas_cotizaciones(db_financiera, tickers)
     scorings = ultimos_scoring(db_financiera, tickers)
     pesos_base = pesos_vigentes(db_financiera)
@@ -68,7 +58,6 @@ def agregar_a_watchlist(
         cantidad = db_no_financiera.query(Favorito).filter(Favorito.usuario_id == usuario.id).count()
         limite = limite_favoritos(usuario)
         if cantidad >= limite:
-            # Tope por plan (Casual 5, Pro 30). Se valida acá y no solo en el front para que ningún cliente pueda saltearlo.
             plan = plan_de(usuario)
             sugerencia = " o pasate a Pro para llegar a 30" if plan == PLAN_CASUAL else ""
             raise HTTPException(

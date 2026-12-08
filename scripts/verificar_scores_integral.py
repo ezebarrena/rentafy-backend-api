@@ -1,20 +1,4 @@
-"""Verificación integral de los Scores: ¿lo que se calcula y lo que ve el usuario tiene sentido para cada perfil y horizonte? SOLO LECTURA (no escribe en la base).
-
-Uso, desde la raíz de rentafy-backend-api (con la base y, si se quiere el chequeo de punta a punta, el backend levantado):
-
-    python -m scripts.verificar_scores_integral                      # Markdown por pantalla
-    python -m scripts.verificar_scores_integral --api http://127.0.0.1:8000 --informe informes_scores.md
-    python -m scripts.verificar_scores_integral --sin-api
-
-Devuelve código 1 si falla algún control. Tiene tres bloques:
-  A. Invariantes: acotación del ajuste, regla de factores ausentes, orden conservado, empates, interruptor, coherencia del veredicto, una sola fórmula
-     (backend contra la copia del servicio de IA) y cobertura de reglas.
-  B. "Tiene sentido": expectativas por perfil y horizonte escritas ANTES de mirar los resultados (son lo que pidió el producto: el conservador de corto plazo
-     prefiere letras e inflación y no activos en dólares de plazo largo, el agresivo de largo plazo puede ir por rendimiento con cualquier plazo, el horizonte corto es el
-     más restrictivo, la calidad atenúa el castigo, etc.). Cada una informa el valor medido y el umbral.
-  C. Punta a punta por la API: el Score del listado, del detalle, del histórico y de la lectura coinciden con el cálculo directo.
-Y un informe con los mejores y peores de cada una de las 9 combinaciones, para leerlos a ojo.
-"""
+"""End-to-end sanity check of the Scores."""
 
 import argparse
 import importlib.util
@@ -42,7 +26,7 @@ USD = ("ON", "Bono USD")
 RUTA_IA = Path(__file__).resolve().parents[2] / "rentafy-servicioIA" / "app" / "composicion.py"
 
 
-# ------------------------------------------------------------------------------------------------ utilidades
+# Ranks a list of values.
 def rangos(valores: list[float]) -> list[float]:
     orden = sorted(range(len(valores)), key=lambda i: valores[i])
     r = [0.0] * len(valores)
@@ -72,7 +56,7 @@ class Resultados:
         self.filas: list[tuple[str, str, bool, str]] = []
 
     def check(self, bloque: str, nombre: str, ok: bool, detalle: str, informativo: bool = False) -> None:
-        """`informativo`: el resultado se muestra (⚠️ si no se cumple) pero no cuenta como falla: es una observación sobre lo que DA el Score, no una propiedad que deba cumplirse."""
+        """Records a check; informative ones do not count as failures."""
         self.filas.append((bloque, nombre, bool(ok) or informativo, detalle if ok or not informativo else f"⚠️ {detalle}"))
 
     @property
@@ -94,7 +78,7 @@ def http(base: str, ruta: str):
         return json.load(r)
 
 
-# ------------------------------------------------------------------------------------------------ datos
+# Loads the data to verify.
 def cargar_datos():
     db = SessionFinanciera()
     try:
@@ -120,7 +104,6 @@ def cargar_datos():
                     "cot": cots.get(inst.ticker),
                 }
             )
-        # Se desprende de la sesión: la verificación sigue usando solo atributos ya cargados.
         for d in datos:
             db.expunge(d["inst"])
             db.expunge(d["sc"])
@@ -130,7 +113,7 @@ def cargar_datos():
 
 
 def calcular(datos):
-    """Una fila por (instrumento, perfil, plazo) con Score base, ajuste y Score final (sin redondear) y veredicto."""
+    """One row per instrument, profile and horizon."""
     filas = []
     for d in datos:
         sc = d["sc"]
@@ -146,13 +129,10 @@ def calcular(datos):
     return filas
 
 
-# ------------------------------------------------------------------------------------------------ bloque A
 def bloque_a(r: Resultados, datos, filas, ia) -> None:
     con = [f for f in filas if f["final"] is not None]
-    # A1 cotas
     fuera = [f for f in con if not (0 <= f["final"] <= 100) or f["final"] < f["base"] - scoring.MAX_RESTA_AJUSTE - 1e-9 or f["final"] < f["base"] * scoring.FRACCION_PISO - 1e-9]
     r.check("A", "Score entre 0 y 100, sin restar más de 25 puntos ni bajar de la mitad del base", not fuera, f"{len(con)} Scores, {len(fuera)} fuera de cota")
-    # A2 regla de factores ausentes
     mal = []
     for d in datos:
         sc = d["sc"]
@@ -164,7 +144,6 @@ def bloque_a(r: Resultados, datos, filas, ia) -> None:
                     mal.append((d["ticker"], perfil, plazo, ausentes, s))
     n2 = sum(1 for d in datos if sum(v is None for v in (d["sc"].rendimiento, d["sc"].riesgo, d["sc"].liquidez, d["sc"].estabilidad)) >= 2)
     r.check("A", "Con 2 o más factores sin calcular no hay Score; con 0 o 1 sí", not mal, f"{n2} instrumentos sin Score por esta regla; {len(mal)} violaciones")
-    # A3 orden conservado (en lo que no vence pronto: lo que vence en menos de 6 meses se reordena A PROPÓSITO en mediano y largo plazo, ver B13)
     peor = None
     peor_total = None
     for perfil in PERFILES:
@@ -178,7 +157,6 @@ def bloque_a(r: Resultados, datos, filas, ia) -> None:
             if rho_total is not None and (peor_total is None or rho_total < peor_total[0]):
                 peor_total = (rho_total, perfil, plazo)
     r.check("A", "El ajuste inclina el ranking pero no lo pisa: Spearman entre Score base y final ≥ 0,85 en las 9 combinaciones, sin contar lo que vence en menos de 6 meses", peor is not None and peor[0] >= 0.85, f"el más bajo: {peor[0]:.3f} ({peor[1]} {peor[2]}); contando todo: {peor_total[0]:.3f} ({peor_total[1]} {peor_total[2]})" if peor else "sin datos")
-    # A4 piso proporcional: el orden se conserva entre los activos que llegan al piso
     peor_rho, n_piso, n_distintos = 1.0, 0, 0
     for perfil in PERFILES:
         for plazo in PLAZOS:
@@ -190,7 +168,6 @@ def bloque_a(r: Resultados, datos, filas, ia) -> None:
             n_piso += len(g)
             n_distintos += len({round(f["final"]) for f in g})
     r.check("A", "El piso es proporcional al Score base: entre los activos que llegan al piso se conserva el orden (Spearman ≥ 0,99)", peor_rho >= 0.99, f"{n_piso} casos en el piso; Spearman mínimo {peor_rho:.3f}; el redondeo a entero deja {n_distintos} valores distintos")
-    # A5 interruptor
     previo = config.SCORE_AJUSTE_HORIZONTE
     try:
         config.SCORE_AJUSTE_HORIZONTE = False
@@ -198,10 +175,8 @@ def bloque_a(r: Resultados, datos, filas, ia) -> None:
     finally:
         config.SCORE_AJUSTE_HORIZONTE = previo
     r.check("A", "Con SCORE_AJUSTE_HORIZONTE=0 el Score vuelve a ser solo la ponderación de los factores", not distinto, f"{len(distinto)} instrumentos distintos de 80 revisados")
-    # A6 veredicto
     inco = [f for f in con if (f["ver"] == "recomendable" and not (f["final"] >= 70 and f["final"] - f["base"] > -AJUSTE_FUERTE)) or (f["ver"] == "no_recomendable" and not (f["final"] < 40 or (f["final"] - f["base"] <= -15 and f["final"] < 55)))]
     r.check("A", "El veredicto es coherente con el Score (recomendable ≥ 70 sin castigo fuerte; no recomendable < 40 o castigo ≥ 15 con Score < 55)", not inco, f"{len(inco)} incoherentes")
-    # A7 una sola fórmula
     if ia is None:
         r.check("A", "Una sola fórmula: backend = copia del servicio de IA (composicion.py)", True, "se omite: no está rentafy-servicioIA al lado")
     else:
@@ -216,7 +191,6 @@ def bloque_a(r: Resultados, datos, filas, ia) -> None:
             if base_ia is None or abs(final_ia - f["final"]) > 1e-6 or round(final_ia) != round(f["final"]):
                 difs += 1
         r.check("A", "Una sola fórmula: backend = copia del servicio de IA (composicion.py) en todos los Scores", difs == 0, f"{len(con)} Scores comparados, {difs} distintos")
-    # A8 cobertura de reglas
     faltan = []
     for perfil in scoring.AFINIDAD:
         for plazo in scoring.AFINIDAD[perfil]:
@@ -225,12 +199,10 @@ def bloque_a(r: Resultados, datos, filas, ia) -> None:
                 if (clase in scoring.AFINIDAD[perfil][plazo]) == (clase in neutras):
                     faltan.append((perfil, plazo, clase))
     r.check("A", "Toda combinación perfil × plazo × clase tiene regla o está declarada neutra a propósito", not faltan, f"{len(faltan)} sin definir")
-    # A9 clases del catálogo conocidas
     desconocidas = sorted({d["clase"] for d in datos} - set(scoring.CLASES))
     r.check("A", "Todas las clases del catálogo están contempladas por las reglas", not desconocidas, f"clases desconocidas: {desconocidas or 'ninguna'}")
 
 
-# ------------------------------------------------------------------------------------------------ bloque B
 def media(valores):
     valores = list(valores)
     return mean(valores) if valores else float("nan")
@@ -252,7 +224,6 @@ def bloque_b(r: Resultados, datos, filas) -> None:
     def top(perfil, plazo, n):
         return sorted(sel(perfil, plazo), key=lambda f: -f["final"])[:n]
 
-    # B1..B3 conservador corto
     a, b = media(f["final"] for f in sel("conservador", "corto", PESOS_CORTOS_PESOS)), media(f["final"] for f in sel("conservador", "corto", USD))
     r.check("B", "Conservador · corto: letras y activos que ajustan por inflación puntúan al menos 10 puntos más que ON y bonos en dólares (promedios)", a - b >= 10, f"LECAP/BONCAP/BONCER {a:.1f} vs ON/Bono USD {b:.1f}")
     malos = [f["d"]["ticker"] for f in top("conservador", "corto", 5) if f["d"]["clase"] in USD and f["d"]["anios"] > 3]
@@ -260,12 +231,10 @@ def bloque_b(r: Resultados, datos, filas) -> None:
     largos = [(f["d"]["ticker"], round(f["final"]), f["ver"]) for f in sel("conservador", "corto", USD, lambda x: x >= 8) if f["ver"] != "no_recomendable"]
     maximo = max((f["final"] for f in sel("conservador", "corto", USD, lambda x: x >= 8)), default=0)
     r.check("B", "Conservador · corto: todo ON o bono en dólares de 8 años o más es «no recomendable» (Score por debajo de 40, bajo pero no cero)", not largos, f"{largos[:5] or 'todos no recomendables'}; el más alto: {maximo:.0f}")
-    # B4 (ver B13: los activos que vencen pronto no están sobrerrepresentados arriba en mediano ni largo plazo)
     cortos = [f["d"]["ticker"] for f in top("agresivo", "largo", 15) if f["d"]["anios"] < 1]
     r.check("B", "Agresivo · largo: ningún activo que vence en menos de 1 año entre los 15 primeros", not cortos, f"{cortos or 'ninguno'}")
     largo_agresivo = [f for f in sel("agresivo", "largo", USD, lambda x: x >= 5)]
     r.check("B", "Agresivo · largo: no se castiga vencer después (descalce 0 en los de 5 años o más)", all(f["aj"].descalce == 0 for f in largo_agresivo), f"{len(largo_agresivo)} activos revisados")
-    # B5 moderado
     a, b = media(f["final"] for f in sel("moderado", "corto", PESOS_CORTOS_PESOS)), media(f["final"] for f in sel("moderado", "corto", USD))
     r.check("B", "Moderado · corto: letras e inflación puntúan más que ON y bonos en dólares (promedios)", a > b, f"LECAP/BONCAP/BONCER {a:.1f} vs ON/Bono USD {b:.1f}")
     for perfil in PERFILES:
@@ -275,7 +244,6 @@ def bloque_b(r: Resultados, datos, filas) -> None:
         letras_q = sum(1 for f in q if f["d"]["clase"] in ("LECAP", "BONCAP")) / max(sum(1 for f in g if f["d"]["clase"] in ("LECAP", "BONCAP")), 1)
         if perfil != "conservador":
             r.check("B", f"{perfil.capitalize()} · largo: ON y bonos en dólares están mejor representados que LECAP y BONCAP en el cuartil superior", usd_q >= letras_q, f"{100 * usd_q:.0f} % de las ON/Bono USD vs {100 * letras_q:.0f} % de las LECAP/BONCAP están en el 25 % mejor")
-    # B6 el corto es el más restrictivo con lo que vence lejos
     malos = []
     for d in datos:
         if d["clase"] in USD and d["anios"] >= 8:
@@ -284,7 +252,6 @@ def bloque_b(r: Resultados, datos, filas) -> None:
                 if not (ds[0] >= ds[1] >= ds[2] == 0):
                     malos.append((d["ticker"], perfil, [round(x, 1) for x in ds]))
     r.check("B", "El horizonte corto es el más restrictivo: para lo que vence en 8 años o más, descalce corto ≥ mediano ≥ largo = 0", not malos, f"{len(malos)} violaciones")
-    # B7 ordenamiento por perfil
     malos = []
     for d in datos:
         if d["clase"] == "Bono USD" and d["anios"] >= 5:
@@ -295,10 +262,8 @@ def bloque_b(r: Resultados, datos, filas) -> None:
     r.check("B", "Bono en dólares de 5+ años a corto plazo: se castiga menos al agresivo que al moderado y menos al moderado que al conservador", not malos, f"{len(malos)} violaciones")
     afin = [ajuste_horizonte("LECAP", 0.5, p, "corto").afinidad for p in PERFILES]
     r.check("B", "LECAP a corto plazo: afinidad conservador ≥ moderado ≥ agresivo", afin[0] >= afin[1] >= afin[2], f"{dict(zip(PERFILES, afin))}")
-    # B8 los LECAP/BONCAP que vencen en semanas no son para largo plazo
     cortos = [f for f in sel("conservador", "largo", ("LECAP", "BONCAP"), lambda x: x < 0.5)]
     r.check("B", "Conservador · largo: LECAP/BONCAP que vencen en menos de 6 meses quedan por debajo de su Score base (no son para un horizonte largo)", all(f["final"] < f["base"] for f in cortos), f"{len(cortos)} revisados")
-    # B9 calidad atenúa el castigo
     violaciones = 0
     revisados = 0
     grupo = [d for d in datos if d["clase"] in USD and d["anios"] >= 1]
@@ -315,7 +280,6 @@ def bloque_b(r: Resultados, datos, filas) -> None:
     alta = [d for d in grupo if d["sc"].riesgo >= 75]
     sin_atenuar = [d["ticker"] for d in alta if ajuste_horizonte(d["clase"], d["anios"], "conservador", "corto", d["sc"].riesgo).afinidad < -4 * 0.25 - 1e-9]
     r.check("B", "Con Riesgo ≥ 75 el castigo de afinidad del conservador queda en un cuarto (≈ −1)", not sin_atenuar, f"{len(alta)} activos con Riesgo ≥ 75")
-    # B10 el agresivo corto experimenta
     dl = [d for d in datos if d["clase"] == "Dólar Linked"]
     if dl:
         ag = media(ajuste_horizonte("Dólar Linked", d["anios"], "agresivo", "corto").afinidad for d in dl)
@@ -326,7 +290,6 @@ def bloque_b(r: Resultados, datos, filas) -> None:
         co = media(ajuste_horizonte("Bono ARS", d["anios"], "conservador", "corto").afinidad for d in ba)
         ag = media(ajuste_horizonte("Bono ARS", d["anios"], "agresivo", "largo").afinidad for d in ba)
         r.check("B", "Bono ARS: el conservador de corto plazo lo evita (< 0) y el agresivo de largo plazo lo busca (> 0)", ag > 0 > co, f"conservador corto {co:+.1f}, agresivo largo {ag:+.1f}")
-    # B13 lo que vence en menos de 6 meses no es para un horizonte mediano ni largo: no puede estar sobrerrepresentado en el cuartil superior
     for plazo in ("mediano", "largo"):
         for perfil in PERFILES:
             g = sorted(sel(perfil, plazo), key=lambda f: -f["final"])
@@ -336,13 +299,11 @@ def bloque_b(r: Resultados, datos, filas) -> None:
             p_cortos = sum(1 for f in q if f["d"]["anios"] < 0.5) / max(len(cortos), 1)
             p_resto = sum(1 for f in q if f["d"]["anios"] >= 0.5) / max(len(resto), 1)
             r.check("B", f"{perfil.capitalize()} · {plazo}: lo que vence en menos de 6 meses no está sobrerrepresentado en el 25 % mejor (≤ el resto + 5 puntos)", p_cortos <= p_resto + 0.05, f"{100 * p_cortos:.0f} % de {len(cortos)} activos que vencen pronto vs {100 * p_resto:.0f} % del resto")
-    # B14 y para un horizonte corto sí está bien representado (el horizonte cambia qué se recomienda)
     g = sorted(sel("conservador", "corto"), key=lambda f: -f["final"])
     q = g[: len(g) // 4]
     cortos = [f for f in g if f["d"]["anios"] < 0.5]
     p_cortos = sum(1 for f in q if f["d"]["anios"] < 0.5) / max(len(cortos), 1)
     r.check("B", "Conservador · corto: lo que vence en menos de 6 meses SÍ está bien representado en el 25 % mejor (≥ 50 %)", p_cortos >= 0.5, f"{100 * p_cortos:.0f} % de {len(cortos)} activos")
-    # B15 en mediano y largo la calidad decide, no el tipo ni la moneda (conservador y moderado), y entran activos en pesos y en dólares
     for perfil, plazo in (("conservador", "mediano"), ("conservador", "largo"), ("moderado", "corto"), ("moderado", "mediano"), ("moderado", "largo")):
         neg = [f["d"]["ticker"] for f in sel(perfil, plazo) if f["aj"].afinidad < 0]
         r.check("B", f"{perfil.capitalize()} · {plazo}: ningún activo recibe castigo de afinidad por tipo o moneda", not neg, f"{len(neg)} con castigo")
@@ -352,42 +313,35 @@ def bloque_b(r: Resultados, datos, filas) -> None:
         pesos = sum(1 for f in q if f["d"]["moneda"] == "ARS")
         top30 = sum(1 for f in g[:30] if f["d"]["moneda"] == "ARS")
         r.check("B", f"{perfil.capitalize()} · {plazo}: la moneda no excluye: entre los 15 mejores hay activos en pesos y en dólares (informativo)", 0 < pesos < 15, f"{pesos} en pesos y {15 - pesos} en dólares entre los 15 mejores; {top30} en pesos entre los 30 mejores", informativo=True)
-    # B16 dentro del cuartil superior pesa la calidad: Riesgo y Estabilidad altos
     for perfil, plazo in (("conservador", "mediano"), ("conservador", "largo")):
         g = sorted(sel(perfil, plazo), key=lambda f: -f["final"])
         q = g[: len(g) // 4]
         riesgo_q = mean(f["d"]["sc"].riesgo for f in q)
         riesgo_g = mean(f["d"]["sc"].riesgo for f in g)
         r.check("B", f"{perfil.capitalize()} · {plazo}: el cuartil superior tiene más calidad (Riesgo medio) que el universo", riesgo_q > riesgo_g + 5, f"Riesgo medio {riesgo_q:.0f} vs {riesgo_g:.0f}")
-    # B17 largo plazo (más de 3 años): premio leve a los dólares en los tres perfiles, sin rechazar las opciones en pesos
     pesos_clases = ("LECAP", "BONCAP", "BONCER", "TAMAR", "DUAL", "Dólar Linked", "Bono ARS")
     for perfil in PERFILES:
         g = list(sel(perfil, "largo"))
-        # El premio por CALIDAD a ON/Bono USD del moderado (scoring.premio_por_calidad) es aparte de este premio leve por tipo/moneda: se descuenta para medir solo la inclinación por tipo.
         usd_af = [f["aj"].afinidad - scoring.premio_por_calidad(f["d"]["clase"], f["aj"].anios, perfil, "largo", f["d"]["sc"].riesgo) for f in g if f["d"]["clase"] in USD]
         peso_neg = [f["d"]["ticker"] for f in g if f["d"]["clase"] in pesos_clases and f["aj"].afinidad < 0]
         ok = bool(usd_af) and all(0 <= a <= 4 for a in usd_af) and mean(usd_af) > 0 and not peso_neg
         r.check("B", f"{perfil.capitalize()} · largo: premio leve (≤ 4 puntos) a ON y bonos en dólares y ningún activo en pesos con afinidad negativa", ok, f"premio medio {mean(usd_af):+.1f}, máximo {max(usd_af):+.1f}; {len(peso_neg)} activos en pesos con castigo")
-    # B11 el mismo activo cambia con perfil y horizonte (el Score no es una sola columna)
     variados = 0
     for d in datos:
         valores = {round(f["final"]) for f in con if f["d"] is d}
         if len(valores) >= 5:
             variados += 1
     r.check("B", "El Score de un mismo instrumento varía según perfil y horizonte (≥ 5 valores distintos entre las 9 combinaciones) en la mayoría", variados >= 0.8 * len(datos), f"{variados} de {len(datos)} instrumentos")
-    # B12 la lista de los mejores cambia entre combinaciones extremas
     ta = {f["d"]["ticker"] for f in top("conservador", "corto", 15)}
     tb = {f["d"]["ticker"] for f in top("agresivo", "largo", 15)}
     r.check("B", "Los 15 mejores del conservador de corto plazo y del agresivo de largo plazo se diferencian (≤ 5 en común)", len(ta & tb) <= 5, f"{len(ta & tb)} en común")
 
 
-# ------------------------------------------------------------------------------------------------ bloque C
 def bloque_c(r: Resultados, datos, filas, base_url: str) -> None:
     import random
 
     rnd = random.Random(13)
     muestra = rnd.sample(datos, min(45, len(datos)))
-    # explícitos que sirven de referencia
     por_ticker = {d["ticker"]: d for d in datos}
     for t in ("MR46D", "S13N6", "GD41C", "X30N6", "TZXM8", "AL30C"):
         if t in por_ticker and por_ticker[t] not in muestra:
@@ -422,7 +376,6 @@ def bloque_c(r: Resultados, datos, filas, base_url: str) -> None:
                             retornos_mal.append((d["ticker"], perfil, plazo, tir, re["retornoPct"], re["horizonteMeses"]))
     r.check("C", "API de detalle: el Score coincide con el cálculo directo y la lectura (Score base + ajuste) con el Score", comparados > 0 and difs == 0 and errores == 0, f"{comparados} combinaciones, {difs} distintas, {errores} errores de red; ejemplos: {ejemplos[:3] or 'ninguno'}")
     r.check("C", "Retorno esperado: mismo signo que la TIR, ≤ 60 meses y nunca más allá del vencimiento", not retornos_mal, f"{lecturas} lecturas; {len(retornos_mal)} raras: {retornos_mal[:3] or 'ninguna'}")
-    # histórico = valor vigente
     inco = []
     revisados = 0
     for d in muestra[:15]:
@@ -438,7 +391,6 @@ def bloque_c(r: Resultados, datos, filas, base_url: str) -> None:
             if not h or abs(h[-1]["score"] - det["score"]) > 0.51:
                 inco.append((d["ticker"], perfil, plazo, h[-1]["score"] if h else None, det["score"]))
     r.check("C", "El último punto del gráfico histórico coincide con el Score vigente", revisados > 0 and not inco, f"{revisados} revisados, {len(inco)} distintos {inco[:3] or ''}")
-    # listado ordena por el mismo Score
     try:
         lista = http(base_url, "/instrumentos?perfil=conservador&plazo=corto&sort=score&dir=desc&pageSize=50")
         items = lista["items"] if isinstance(lista, dict) else lista
@@ -450,7 +402,6 @@ def bloque_c(r: Resultados, datos, filas, base_url: str) -> None:
         r.check("C", "El listado devuelve el mismo Score que el cálculo directo", False, f"no se pudo consultar: {exc}")
 
 
-# ------------------------------------------------------------------------------------------------ informe
 def tablas_por_combinacion(filas) -> str:
     texto = []
     for perfil in PERFILES:

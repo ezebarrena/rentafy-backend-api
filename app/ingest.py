@@ -1,23 +1,4 @@
-"""Prueba de integración con la API pública de compararfondos.com.ar (RF-07/RF-08).
-
-GET https://compararfondos.com.ar/api/bonos devuelve ~275 bonos con ticker, tipo, moneda,
-precio, TIR, duration, paridad, ley, vencimiento y el cronograma completo de flujos futuros —
-exactamente la fuente que chapter04.tex describe como "fuente central" para estas variables.
-
-Este módulo mapea esa respuesta a nuestro modelo (INSTRUMENTO/COTIZACION/FLUJO_FONDO) y deja
-documentados, en el resultado de `importar()`, los campos que la fuente NO expone de forma
-directa y que este mapeo resuelve mediante una heurística (ver `_derivar_emisor`,
-`_derivar_riesgo`, `_derivar_liquidez`): no reemplazan al Servicio de IA ni a información real
-de riesgo crediticio, son solo un valor de exhibición hasta contar con esas fuentes.
-
-Los 4 factores del Score (rendimiento, riesgo, liquidez, estabilidad) son responsabilidad del
-Servicio de IA, que no se implementa en este backend (ver README, "Alcance de este backend").
-El resto de la plataforma tolera su ausencia (ver serializers.py, RNF-29), pero para poder
-probar Rankings/Dashboard con el catálogo completo se le asigna a cada instrumento importado
-que todavía no tenga Scoring un valor aleatorio-pero-estático (sembrado por ticker, así no
-cambia entre corridas) bajo un Modelo separado y marcado `activo=False`, para que quede
-identificable como placeholder de prueba y nunca se confunda con el Modelo real (v1.4.0).
-"""
+"""Daily ingestion from the compararfondos.com.ar public API."""
 
 import random
 import re
@@ -30,13 +11,8 @@ from .models_financiera import PLACEHOLDER_MODELO_ID, Cotizacion, FlujoFondo, Fu
 
 BONOS_URL = "https://compararfondos.com.ar/api/bonos"
 
-# Rentafy es una plataforma para renta fija ARGENTINA (ver chapter04.tex, alcance del
-# proyecto): la fuente también trae deuda soberana de otros países ("International", ej.
-# México/Uruguay/Perú/Paraguay/Chile/Colombia/Panamá) y letras del Tesoro de EEUU
-# ("Treasury"), que quedan fuera de alcance y no se importan.
 _TIPOS_EXCLUIDOS = {"International", "Treasury"}
 
-# tipo (compararfondos) -> (tipo interno, subtipo)
 _TIPO_MAP: dict[str, tuple[str, str | None]] = {
     "LECAP": ("LECAP", None),
     "BONCAP": ("BONCAP", None),
@@ -45,8 +21,8 @@ _TIPO_MAP: dict[str, tuple[str, str | None]] = {
     "DUAL": ("BONO", "DUAL"),
     "TAMAR": ("BONO", "TAMAR"),
     "DL": ("BONO", "Dólar Linked"),
-    "FIJA": ("BONO", None),  # subtipo se resuelve por moneda, ver _mapear_tipo
-    "Soberano": ("BONO", None),  # deuda soberana ARGENTINA (ej. AL30, GD30); no confundir con "International"
+    "FIJA": ("BONO", None),
+    "Soberano": ("BONO", None),
     "Provincial": ("BONO", None),
 }
 
@@ -57,11 +33,6 @@ def _mapear_tipo(bond: dict) -> tuple[str, str | None]:
     tipo_raw = bond["tipo"]
     tipo, subtipo = _TIPO_MAP.get(tipo_raw, ("BONO", tipo_raw))
     if tipo == "BONO" and subtipo is None and tipo_raw in ("FIJA", "Soberano", "Provincial"):
-        # La fuente no distingue bonos provinciales ajustados por CER de los que pagan tasa
-        # nominal (a diferencia de los soberanos, que sí vienen con su propio tipo "CER") — se
-        # detecta por el nombre (ej. "PBA CER 9% Abr-28"), mismo criterio heurístico que ya usa
-        # este módulo para emisor/riesgo/liquidez. Sin esto, un bono real (CER) terminaba
-        # agrupado con nominales (BONTE) en la misma curva de rendimiento — TIR no comparable.
         if tipo_raw == "Provincial" and "CER" in bond["nombre"].upper():
             subtipo = "BONCER"
         else:
@@ -69,12 +40,6 @@ def _mapear_tipo(bond: dict) -> tuple[str, str | None]:
     return tipo, subtipo
 
 
-# La fuente manda tipo="Provincial" pero no un campo de emisor estructurado con la provincia
-# real — antes se colapsaba todo a un string genérico ("Gobierno provincial"), perdiendo la
-# distinción entre, por ejemplo, PBA y Chubut. El nombre del bono SÍ trae la provincia/ciudad al
-# principio (ej. "PBA 2037 Serie A USD", "Córdoba 9,75% 2032") — se detecta por prefijo, mismo
-# criterio aproximado que ya usa _derivar_emisor para ON (no hay un campo estructurado mejor).
-# Orden importa: "MUNICIPALIDAD DE CÓRDOBA" antes que "CÓRDOBA" sola, porque la contiene.
 _PROVINCIAS_POR_PREFIJO: list[tuple[str, str]] = [
     ("MUNICIPALIDAD DE CÓRDOBA", "Municipalidad de Córdoba"),
     ("PBA", "Provincia de Buenos Aires"),
@@ -89,10 +54,7 @@ _PROVINCIAS_POR_PREFIJO: list[tuple[str, str]] = [
 
 
 def _derivar_emisor_provincial(nombre: str) -> str:
-    """Ver _PROVINCIAS_POR_PREFIJO. Sin prefijo reconocido (ej. "Bocón Consolidación...", que
-    pese a venir marcado tipo="Provincial" en la fuente es en realidad deuda de consolidación
-    NACIONAL, no de una provincia puntual) se cae al genérico de antes — mejor un genérico
-    honesto que asignarle una provincia incorrecta por error."""
+    """Provincial issuer from the name prefix."""
     nombre_upper = nombre.upper()
     for prefijo, canonico in _PROVINCIAS_POR_PREFIJO:
         if nombre_upper.startswith(prefijo):
@@ -112,16 +74,7 @@ _EMISOR_ON_CORTE_RE = re.compile(
 
 
 def _derivar_emisor(bond: dict) -> str:
-    """La fuente no expone un campo de emisor estructurado; se aproxima por tipo/país.
-
-    Para ON, el nombre suele ser "Emisor [Cl.N] [año] [cupón%]" (ej. "Banco Macro 2026 6.75%",
-    "John Deere Cl.17 2027 7,5%") — usar solo la primera palabra (heurística anterior) rompía
-    cualquier emisor de nombre compuesto, agrupando bancos distintos bajo el emisor genérico
-    "Banco". Ahora se corta el nombre en el primer marcador de clase/año/cupón que aparezca
-    (lo que venga primero), y se toma todo lo anterior como nombre del emisor. Sigue siendo una
-    aproximación (no hay fuente de nombre legal completo) — variantes de un mismo emisor entre
-    bonos (ej. "Pampa" vs "Pampa Energía", "Vista" vs "Vista Energy") pueden seguir sin
-    unificarse, pero ya no colisionan emisores DISTINTOS entre sí como antes."""
+    """Approximates the issuer from type and country."""
     tipo, moneda = bond["tipo"], bond["moneda"]
     if tipo in ("Soberano", "FIJA", "CER", "DUAL", "TAMAR", "DL", "LECAP", "BONCAP"):
         return "República Argentina" if moneda == "USD" else "Tesoro Nacional"
@@ -134,8 +87,7 @@ def _derivar_emisor(bond: dict) -> str:
 
 
 def _derivar_riesgo(duration: float | None, plazo_residual: float | None) -> str:
-    """Heurística de exhibición por plazo. No reemplaza el modelo de riesgo de la tesis
-    (percentil de duration dentro del grupo de pares, ver chapter04.tex)."""
+    """Display heuristic for risk by term."""
     referencia = duration if duration is not None else plazo_residual
     if referencia is None:
         return "Medio"
@@ -147,8 +99,7 @@ def _derivar_riesgo(duration: float | None, plazo_residual: float | None) -> str
 
 
 def _derivar_liquidez(operaciones: int) -> str:
-    """Heurística de exhibición por cantidad de operaciones. El factor Liquidez real de la
-    tesis usa un percentil dentro del grupo de pares, no un umbral fijo."""
+    """Display heuristic for liquidity by trade count."""
     if operaciones >= 300:
         return "Alta"
     if operaciones >= 50:
@@ -165,8 +116,7 @@ def _parse_fecha(s: str) -> date:
 
 
 def _score_aleatorio_estatico(ticker: str) -> tuple[float, float, float, float]:
-    """Placeholder de prueba: sembrado por ticker, así da siempre el mismo valor para un mismo
-    instrumento (no cambia entre corridas), pero no responde a ningún análisis real."""
+    """Deterministic placeholder score seeded by ticker."""
     rng = random.Random(ticker)
     return tuple(round(rng.uniform(30, 95), 1) for _ in range(4))  # type: ignore[return-value]
 
@@ -180,17 +130,7 @@ UMBRAL_CORRIDAS_AUSENTE = 5
 
 
 def _marcar_ausentes_como_inactivos(db: Session) -> int:
-    """Marca `activo=False` para cualquier instrumento que no haya aparecido en las últimas
-    `UMBRAL_CORRIDAS_AUSENTE` corridas reales de importación (bono vencido, delisted de la
-    fuente, etc.) — en vez de dejarlo mostrando un precio cada vez más viejo para siempre, tal
-    como ya venía pasando con instrumentos que la fuente dejó de reportar (ver limpieza manual
-    de instrumentos "huérfanos" documentada en el historial del proyecto).
-
-    Cuenta CORRIDAS reales (fechas distintas con al menos una cotización en toda la base), no
-    días de calendario — evita marcar de más solo porque hubo un fin de semana o el proceso
-    estuvo caído. Si todavía no hay `UMBRAL_CORRIDAS_AUSENTE` corridas registradas, no marca
-    nada: no hay suficiente historia para que la ausencia sea una señal confiable todavía.
-    """
+    """Deactivates instruments missing from recent runs."""
     fechas_recientes = [
         fila[0]
         for fila in db.query(Cotizacion.fecha).distinct().order_by(Cotizacion.fecha.desc()).limit(
@@ -216,24 +156,11 @@ def _marcar_ausentes_como_inactivos(db: Session) -> int:
     return marcados
 
 
-# "mostrar 1 mes tras el vencimiento, después ocultarlo completamente" (análisis de
-# factibilidad, punto [C]): el mes de gracia ya funciona solo con `activo=False` (un
-# instrumento inactivo sigue siendo consultable por ticker directo, ver GET /instrumentos/
-# {ticker}, que no filtra por activo — pero desaparece de listados/rankings), así que no hace
-# falta ningún estado nuevo, solo esta segunda condición de apagado.
 DIAS_GRACIA_VENCIMIENTO = 30
 
 
 def _marcar_vencidos_como_inactivos(db: Session, hoy: date) -> int:
-    """Marca `activo=False` para instrumentos vencidos hace más de DIAS_GRACIA_VENCIMIENTO días,
-    a diferencia de `_marcar_ausentes_como_inactivos` (que depende de que la fuente deje de
-    reportar el ticker, sin relación con el vencimiento real): acá el apagado es explícito por
-    calendario, no depende de que la fuente eventualmente deje de mandarlo.
-
-    Corre DESPUÉS del loop principal de `importar()` a propósito: ese loop reactiva
-    `activo=True` para cualquier ticker que la fuente siga reportando ese día (línea de arriba,
-    "reaparecer en la fuente reactiva un instrumento inactivo"), incluso si ya venció hace
-    tiempo — este paso es el que prevalece al final sobre esa reactivación."""
+    """Deactivates instruments past their maturity grace period."""
     limite = hoy - timedelta(days=DIAS_GRACIA_VENCIMIENTO)
     vencidos = (
         db.query(Instrumento).filter(Instrumento.activo.is_(True), Instrumento.vencimiento < limite).all()
@@ -259,9 +186,6 @@ def importar(db: Session) -> dict:
     excluidos_fuera_de_alcance = 0
     tipos_no_mapeados: set[str] = set()
 
-    # Los 3 pasos de abajo eran, antes de esta versión, una query POR BONO dentro del loop
-    # (~275 iteraciones): un DELETE de Cotizacion, uno de FlujoFondo, y un SELECT para chequear
-    # si ya tiene Scoring. Se resuelven acá en 3 queries totales, antes de entrar al loop.
     tickers_bonds = [b["ticker"] for b in bonds if b["tipo"] not in _TIPOS_EXCLUIDOS]
     if tickers_bonds:
         db.query(Cotizacion).filter(
@@ -309,10 +233,8 @@ def importar(db: Session) -> dict:
         instrumento.riesgo = _derivar_riesgo(duration, plazo_residual)
         instrumento.liquidez = _derivar_liquidez(bond.get("operaciones") or 0)
         instrumento.resumen = instrumento.resumen or ""
-        instrumento.activo = True  # reaparecer en la fuente reactiva un instrumento inactivo
+        instrumento.activo = True
 
-        # La cotización del día ya se borró en el batch de arriba (idempotente si se corre más
-        # de una vez en la jornada) — acá solo se inserta la nueva.
         db.add(
             Cotizacion(
                 instrumento_ticker=ticker,
@@ -322,10 +244,6 @@ def importar(db: Session) -> dict:
                 volumen=bond.get("volume") or 0,
                 operaciones=bond.get("operaciones") or 0,
                 tir=bond.get("tir"),
-                # BONCER: el capital y los cupones ya se ajustan por CER (inflación) antes de
-                # aplicar la tasa, así que la TIR que reporta la fuente es una tasa REAL, no
-                # nominal — el sufijo lo aclara en vez de mostrar un número que confundiría
-                # (compararla 1 a 1 contra la TIR nominal de una LECAP/Bono USD sería engañoso).
                 tir_sufijo="+ CER" if tipo == "BONO" and subtipo == "BONCER" else None,
                 tna=bond.get("tna"),
                 duration=duration,
@@ -335,8 +253,6 @@ def importar(db: Session) -> dict:
             )
         )
 
-        # El cronograma de flujos anterior ya se borró en el batch de arriba (la fuente entrega
-        # el cronograma completo proyectado a futuro, se reemplaza entero).
         flujos = bond.get("flujos") or []
         for flujo in flujos:
             es_ultimo = flujo is flujos[-1]
@@ -349,9 +265,6 @@ def importar(db: Session) -> dict:
                 )
             )
 
-        # Placeholder de prueba: solo si el instrumento todavía no tenía ningún Scoring ANTES
-        # de este batch de importación (nunca pisa un Scoring real, como el de los 19
-        # instrumentos del seed original) — tickers_con_scoring se calculó una sola vez arriba.
         if ticker not in tickers_con_scoring:
             rendimiento, riesgo, liquidez, estabilidad = _score_aleatorio_estatico(ticker)
             db.add(
@@ -365,7 +278,7 @@ def importar(db: Session) -> dict:
                     estabilidad=estabilidad,
                 )
             )
-            tickers_con_scoring.add(ticker)  # guarda contra un ticker duplicado en el mismo `bonds`
+            tickers_con_scoring.add(ticker)
             con_score_placeholder += 1
 
         procesados += 1

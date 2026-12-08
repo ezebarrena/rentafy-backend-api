@@ -1,15 +1,4 @@
-"""Indicadores financieros auxiliares que antes se resolvían en vivo en cada request y ahora
-se cachean, actualizados una vez por día por el job de las 18:05 (ver scheduler.py):
-
-- REM (Relevamiento de Expectativas de Mercado, BCRA): inflación esperada a 12 meses, usada
-  para estimar la TIR "nominal" de los BONCER (ver serializers.py:_tir_nominal_estimada).
-- Riesgo País y Dólar CCL/MEP (ArgentinaDatos): las tarjetas de indicadores del Dashboard
-  (GET /mercado/indicadores) — antes le pegaban a la fuente externa en cada carga de la
-  página; ahora ese endpoint solo lee la cache que este módulo mantiene al día.
-
-Todo con fallo silencioso (solo logueando): si una fuente externa no responde, se conserva
-el último valor cacheado en vez de tumbar el resto del job.
-"""
+"""Cached auxiliary financial indicators."""
 
 import logging
 from datetime import date, datetime
@@ -29,11 +18,10 @@ ARGENTINADATOS_RIESGO_PAIS_URL = "https://api.argentinadatos.com/v1/finanzas/ind
 
 
 def actualizar_rem_inflacion(db: Session) -> float | None:
-    """Ver docstring del módulo. Se usa para la TIR nominal estimada de los BONCER."""
+    """Updates the expected inflation (REM) indicator."""
     try:
         response = requests.get(REM_INFLACION_12M_URL, timeout=10)
         response.raise_for_status()
-        # "detalle" viene ordenado descendente por fecha (el más reciente primero).
         resultados = response.json()["results"][0]["detalle"]
         valor = float(resultados[0]["valor"])
     except Exception as exc:  # noqa: BLE001 — indicador secundario, no debe tumbar el job
@@ -82,7 +70,7 @@ def actualizar_riesgo_pais(db: Session) -> None:
 
     if anterior is not None:
         delta = ultimo["valor"] - anterior["valor"]
-        tendencia = "positiva" if delta < 0 else ("negativa" if delta > 0 else "neutral")  # bajar es buena noticia
+        tendencia = "positiva" if delta < 0 else ("negativa" if delta > 0 else "neutral")
         signo = "+" if delta > 0 else ""
         variacion = f"{signo}{delta:.0f} pts"
     else:
@@ -130,7 +118,7 @@ def obtener_indicador_mercado(db: Session, label: str) -> IndicadorMercadoCache 
 
 
 def actualizar_todo(db: Session) -> None:
-    """Punto de entrada único para el job diario de las 18:05 (ver scheduler.py)."""
+    """Entry point of the daily indicator job."""
     actualizar_rem_inflacion(db)
     actualizar_riesgo_pais(db)
     actualizar_dolar_ccl_mep(db)

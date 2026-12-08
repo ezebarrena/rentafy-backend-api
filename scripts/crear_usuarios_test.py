@@ -1,18 +1,4 @@
-"""Crea (o actualiza) dos cuentas de prueba, test1 y test2, con correos falsos (@example.com: no existen, no reciben nada).
-
-Uso, desde la raíz de rentafy-backend-api y con el .env de la base que quieras tocar (local o producción):
-
-    python -m scripts.crear_usuarios_test                 # las dos cuentas, plan Casual
-    python -m scripts.crear_usuarios_test --pro           # las dos con plan Pro
-    python -m scripts.crear_usuarios_test --solo test1    # una sola
-
-La contraseña NO está escrita acá: se pide por teclado (no se muestra) o se toma de la variable de entorno TEST_PASSWORD. Tiene que cumplir las reglas del
-registro (8 a 72 caracteres, una mayúscula, una minúscula y un número). Se usa la misma para las dos cuentas.
-
-Las cuentas quedan con el correo ya confirmado (sin código de verificación pendiente), el perfil moderado a mediano plazo y la política de privacidad aceptada,
-igual que una cuenta que terminó el registro. Si la cuenta ya existe, no se crea de nuevo: solo se le pone la contraseña nueva y el plan pedido.
-Como los correos son falsos, "olvidé mi contraseña" no funciona con estas cuentas: para cambiarla, volvé a correr este script.
-"""
+"""Creates or updates the test accounts."""
 
 import argparse
 import getpass

@@ -1,6 +1,4 @@
-"""Genera en preview_emails/ los HTML de los mails de Rentafy para verlos en el navegador (sin enviar nada).
-Uso, desde la raíz de rentafy-backend-api:  python -m scripts.previsualizar_emails
-En el mail real el logo va incrustado por cid; acá se reemplaza por una imagen en base64 solo para que el navegador lo muestre."""
+"""Renders email HTML previews."""
 
 import base64
 from pathlib import Path

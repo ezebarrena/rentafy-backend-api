@@ -1,5 +1,4 @@
-"""Schemas Pydantic — espejo de rentafy-frontend/src/data/types.ts, para que la forma de la
-respuesta del backend coincida exactamente con lo que el frontend ya espera."""
+"""Pydantic schemas, mirroring the frontend types."""
 
 import re
 from datetime import date, datetime
@@ -13,8 +12,6 @@ Moneda = Literal["ARS", "USD"]
 NivelRiesgo = Literal["Bajo", "Medio", "Alto"]
 NivelLiquidez = Literal["Alta", "Media", "Baja"]
 PerfilInversor = Literal["conservador", "moderado", "agresivo"]
-# Horizonte de inversión del usuario — corte por años de vencimiento: corto ≤1 año,
-# mediano 1-3 años, largo >3 años (ver scoring.py, AJUSTE_PLAZO).
 PlazoInversion = Literal["corto", "mediano", "largo"]
 
 
@@ -23,8 +20,6 @@ class FactoresScore(BaseModel):
     riesgo: float
     liquidez: float
     estabilidad: Optional[float]
-    # Justificación en texto de cada factor (ver rentafy-servicioIA/app/perfiles/
-    # justificaciones.py), para el detalle debajo de cada mini-tarjeta de factor.
     rendimientoDetalle: Optional[str] = None
     riesgoDetalle: str = ""
     liquidezDetalle: str = ""
@@ -34,8 +29,7 @@ class FactoresScore(BaseModel):
 
 
 class RetornoEsperado(BaseModel):
-    """Cuenta aritmética con la TIR de hoy hasta el horizonte del usuario (o hasta el vencimiento, si es antes). NO es una predicción: supone que el emisor
-    cumple y que la tasa de mercado no cambia (ver lectura_perfil.armar_retorno_esperado)."""
+    """Expected return from today's yield up to the horizon."""
 
     horizonteMeses: int
     hastaVencimiento: bool = Field(description="True si el activo vence antes que el horizonte: el retorno es hasta su vencimiento")
@@ -47,8 +41,7 @@ class RetornoEsperado(BaseModel):
 
 
 class LecturaPerfil(BaseModel):
-    """Lectura del instrumento para el perfil y el horizonte del solicitante (ver lectura_perfil.py): el veredicto sale del MISMO cálculo
-    que el Score, así que el número y el texto no se contradicen. No es asesoramiento financiero."""
+    """Profile-specific reading of an instrument."""
 
     veredicto: Literal["recomendable", "con_reservas", "no_recomendable"]
     titulo: str
@@ -65,11 +58,7 @@ class FlujoFondo(BaseModel):
 
 
 class VariacionPeriodo(BaseModel):
-    """Variación de precio contra la cotización más cercana a `dias` atrás (ver
-    serializers.py:_variaciones_periodo). `variacion`/`fechaReferencia` son None cuando el
-    instrumento todavía no tiene esa profundidad de historial — la mayoría del catálogo hoy
-    no llega a 180/365 días, ver análisis de factibilidad (no es un error, se va llenando con
-    el tiempo a medida que se acumula ingesta diaria real)."""
+    """Price change over a window."""
 
     dias: int
     variacion: Optional[float] = None
@@ -77,7 +66,7 @@ class VariacionPeriodo(BaseModel):
 
 
 class InstrumentoOut(BaseModel):
-    nuevo: bool = False  # ver serializers.tickers_nuevos
+    nuevo: bool = False
     ticker: str
     nombre: str
     tipo: TipoInstrumento
@@ -120,10 +109,7 @@ class InstrumentoOut(BaseModel):
 
 
 class InstrumentoOpcion(BaseModel):
-    """Versión mínima para selectores (Comparador, Calculadora): sin cotización ni score,
-    para poder listar el catálogo completo sin paginar. `vencimiento` se agregó para que la
-    Calculadora pueda filtrar vencidos del lado del cliente sin afectar al Comparador, que
-    usa este mismo endpoint y sí quiere seguir viéndolos."""
+    """Minimal instrument for selectors."""
 
     ticker: str
     nombre: str
@@ -134,9 +120,7 @@ class InstrumentoOpcion(BaseModel):
 
 
 class InstrumentoConsistente(BaseModel):
-    """Para el bloque "Scores más consistentes" del Dashboard (ver GET /instrumentos/consistentes):
-    instrumentos cuyo Score viene siendo alto Y estable en las últimas ruedas, no solo el de
-    hoy — eso ya lo cubre "Oportunidades destacadas"/"La oportunidad de hoy"."""
+    """Instrument with a consistently high Score."""
 
     ticker: str
     nombre: str
@@ -144,25 +128,23 @@ class InstrumentoConsistente(BaseModel):
     subtipo: Optional[str] = None
     scorePromedio: float
     desvio: float
-    saltoMaximo: float  # mayor |diferencia| entre dos ruedas consecutivas de la ventana
-    scores: list[int]  # últimas ruedas con Scoring calculado, orden cronológico (viejo → nuevo)
+    saltoMaximo: float
+    scores: list[int]
 
 
 class InstrumentoEnAlza(BaseModel):
-    """Para el bloque "Scores en alza" del Dashboard (ver GET /instrumentos/en-alza):
-    instrumentos cuyo Score viene subiendo rueda a rueda, no el más alto de hoy ni el más
-    estable — el que está mejorando."""
+    """Instrument with a rising Score."""
 
     ticker: str
     nombre: str
     tipo: TipoInstrumento
     subtipo: Optional[str] = None
-    pendiente: float  # puntos de Score que gana en promedio por rueda (regresión lineal)
-    scores: list[int]  # últimas ruedas con Scoring calculado, orden cronológico (viejo → nuevo)
+    pendiente: float
+    scores: list[int]
 
 
 class InstrumentoListItem(BaseModel):
-    """Versión liviana usada en listados/rankings (sin flujos)."""
+    """Lightweight instrument used in listings."""
 
     ticker: str
     nombre: str
@@ -180,7 +162,6 @@ class InstrumentoListItem(BaseModel):
     liquidez: NivelLiquidez
     resumen: str = ""
     score: Optional[float] = None
-    # Apareció hace poco en la fuente (primera cotización dentro de la ventana de serializers.VENTANA_NUEVO_DIAS).
     nuevo: bool = False
 
 
@@ -204,22 +185,17 @@ class ScoreRentafyPesosOut(BaseModel):
     pesos: dict[PerfilInversor, PesosPerfil]
 
 
-# --- Auth / usuario ---
-
-
-# Largos máximos de lo que el usuario escribe de sí mismo: nombre y apellido hasta 20 caracteres cada uno y el avatar (nombre imaginario) hasta 10.
 MAX_NOMBRE = 20
 MAX_AVATAR = 10
 MAX_EMAIL = 100
 MIN_PASSWORD = 8
-MAX_PASSWORD = 72  # bcrypt solo mira los primeros 72 bytes: más largo no suma seguridad y se prestaría a confusión
+MAX_PASSWORD = 72
 
-# Nombre y apellido: solo letras (con acentos), y entre palabras un espacio, apóstrofe, guion o punto (María José, O'Brien, De la Fuente).
 _NOMBRE_VALIDO = re.compile(r"^[^\W\d_]+(?:[ '.\-][^\W\d_]+)*\.?$")
 
 
 def _nombre_de_persona(v: str, *, obligatorio: bool) -> str:
-    v = " ".join(v.split())  # sin espacios de más al principio, al final ni repetidos
+    v = " ".join(v.split())
     if not v:
         if obligatorio:
             raise ValueError("Ingresá tu nombre")
@@ -240,12 +216,11 @@ def _apellido_opcional(v: str) -> str:
 def _email_acotado(v: str) -> str:
     if len(v) > MAX_EMAIL:
         raise ValueError(f"El correo puede tener hasta {MAX_EMAIL} caracteres")
-    return v.strip()  # no se pasa a minúsculas: el login busca el correo tal cual se escribió al registrarse
+    return v.strip()
 
 
 def validar_password_nueva(v: str) -> str:
-    """Contraseña que se elige (registro, restablecer, cambiar): 8 a 72 caracteres con al menos una mayúscula, una minúscula y un número.
-    El login no la aplica: las cuentas anteriores pueden tener una más corta y tienen que poder entrar."""
+    """Validates the rules of a new password."""
     if len(v) < MIN_PASSWORD:
         raise ValueError(f"La contraseña debe tener al menos {MIN_PASSWORD} caracteres")
     if len(v) > MAX_PASSWORD:
@@ -270,7 +245,6 @@ class UsuarioRegistro(BaseModel):
     apellido: ApellidoOpcional = ""
     email: EmailRegistro
     password: PasswordNueva
-    # El usuario aceptó la Política de Privacidad y los Términos (casilla del registro). Sin esto el servidor no crea la cuenta.
     aceptaTerminos: bool = False
 
 
@@ -299,7 +273,6 @@ class CambiarPasswordIn(BaseModel):
     passwordNueva: PasswordNueva
 
 
-# Palabra que el usuario tiene que escribir para confirmar la eliminación de su cuenta (el front la pide en el popup; el servidor la vuelve a exigir).
 CONFIRMACION_ELIMINAR_CUENTA = "ELIMINAR"
 
 
@@ -312,11 +285,9 @@ class MensajeOut(BaseModel):
 
 
 class GoogleLogin(BaseModel):
-    """ID token que devuelve Google Identity Services en el frontend tras el login con Google;
-    se valida server-side contra la API de Google antes de confiar en su contenido."""
+    """Google ID token sent by the frontend."""
 
     idToken: str
-    # Solo hace falta cuando la cuenta se crea en este mismo llamado: ver /auth/google.
     aceptaTerminos: bool = False
 
 
@@ -333,12 +304,8 @@ class UsuarioOut(BaseModel):
     perfilInversor: PerfilInversor
     plazoInversion: PlazoInversion
     esAdmin: bool = False
-    # Plan vigente ("casual" por defecto; los admin figuran como "pro"). Ver planes.py.
     plan: Literal["casual", "pro"] = "casual"
-    # Nombre imaginario (hasta 10 caracteres) que se muestra en la barra y en el resto de la app; None si no eligió uno.
     avatar: Optional[str] = None
-    # False hasta que el usuario elige (o confirma) su perfil y su horizonte: el front le muestra el test de perfil
-    # inversor la primera vez. Ver _perfil_configurado en routers/auth.py.
     perfilConfigurado: bool = False
 
 
@@ -347,7 +314,6 @@ class PlanUpdate(BaseModel):
 
 
 class PlanCambiadoOut(UsuarioOut):
-    # Favoritos que se quitaron al pasar a Casual (se conservan los 5 más antiguos).
     favoritosQuitados: int = 0
 
 
@@ -362,11 +328,7 @@ class PlazoInversionUpdate(BaseModel):
 class UsuarioNombreUpdate(BaseModel):
     nombre: NombreObligatorio
     apellido: ApellidoOpcional = ""
-    # Si no viene, no se toca el avatar actual; vacío (o solo espacios) lo borra y la app vuelve a mostrar el nombre.
-    avatar: Optional[str] = Field(default=None, max_length=MAX_AVATAR + 20)  # el tope real se valida ya sin espacios (ver routers/auth.py)
-
-
-# --- Watchlist / calendario / mercado ---
+    avatar: Optional[str] = Field(default=None, max_length=MAX_AVATAR + 20)
 
 
 class FavoritoOut(BaseModel):
@@ -389,26 +351,21 @@ class IndicadorMercado(BaseModel):
     variacion: str
     tendencia: Literal["positiva", "negativa", "neutral"]
     enVivo: bool = False
-    detalle: Optional[str] = None  # dato secundario chico, ej. el valor del mes anterior para Inflación
+    detalle: Optional[str] = None
 
 
 class PuntoHistorico(BaseModel):
-    """Un cierre diario real (RF-07). Sin OHLC: la fuente solo se consulta una vez por día
-    (18hs, ver scheduler.py), así que ese único valor es el cierre, no hay apertura/máximo/
-    mínimo intradiario."""
+    """One daily closing price."""
 
     fecha: date
     precio: float
     volumen: float
     operaciones: int
-    # TIR de ese día (None si la fuente no la trajo): para el gráfico de fondo de la tarjeta de TIR de la ficha.
     tir: Optional[float] = None
 
 
 class PuntoScore(BaseModel):
-    """Score ya ponderado según el perfil solicitado (mismo compute_score() que el valor
-    vigente), para un día con Scoring calculado. No es un dato nuevo a almacenar: Scoring ya
-    tiene una fila por instrumento y día desde que corre el Servicio de IA."""
+    """Profile-weighted Score on a date."""
 
     fecha: date
     score: int
@@ -419,19 +376,11 @@ class PuntoCurva(BaseModel):
     nombre: str
     duration: float
     tir: float
-    # Variación diaria del precio (%), la misma que muestra el listado; None en las cauciones.
     variacion: Optional[float] = None
 
 
 class CurvaRendimiento(BaseModel):
-    """Curva de rendimiento (TIR contra duration) de un grupo de instrumentos homogéneo —
-    mismo tipo, subtipo y moneda, ajustada con una regresión log-lineal (TIR = a + b*ln(duration)).
-
-    Para ON esto agrupa TODOS los emisores en una sola curva: mezcla riesgo de crédito
-    distinto (YPF con Cresud, por ejemplo) como si fuera comparable. Es una simplificación
-    deliberada, no un descuido — separar por emisor queda para una iteración futura (ver
-    también rendimiento.py del Servicio de IA, mismo tipo de limitación por falta de rating
-    crediticio integrado)."""
+    """Yield curve of a homogeneous group."""
 
     tipo: TipoInstrumento
     subtipo: Optional[str] = None
@@ -441,9 +390,6 @@ class CurvaRendimiento(BaseModel):
     a: float
     b: float
     r2: float
-    # Instrumentos del mismo grupo que quedaron afuera del ajuste por duration muy chica (ver
-    # CURVA_DURATION_MINIMA) — se muestran igual, aparte, para que quede claro que no es que
-    # falten datos: es que ese tramo es demasiado ruidoso para curvear.
     excluidos: list[PuntoCurva] = []
 
 
@@ -452,24 +398,20 @@ BaseTirCurvaUnica = Literal["nominal", "real", "usd"]
 
 
 class PuntoCurvaUnica(BaseModel):
-    """Un instrumento para la "Curva única" (en pesos o en dólares). `tir` es la TIR tal cual la publica la fuente, en % anual efectivo, y
-    `baseTir` dice en qué unidad está: `nominal` (en la moneda del instrumento, lista para graficar), `real` (BONCER: tasa real sobre
-    CER) o `usd` (dólar linked: tasa sobre el dólar). En pesos, el front pasa las dos últimas a pesos nominales con el escenario elegido
-    (ver curvaUnica.ts)."""
+    """One instrument of the single curve."""
 
     ticker: str
     nombre: str
     familia: FamiliaCurvaUnica
     subtipo: Optional[str] = None
     plazoDias: int
-    # Duration modificada de la fuente, en años (None si no la informa: TAMAR, DUAL y dólar linked no traen flujos).
     duration: Optional[float] = None
     tir: float
     baseTir: BaseTirCurvaUnica
 
 
 class ReferenciaCurvaUnica(BaseModel):
-    """Una tasa de referencia que no es un instrumento (plazo fijo), para ubicarla en la curva en pesos. `tna` en % nominal anual."""
+    """Non-instrument reference rate."""
 
     nombre: str
     plazoDias: int
@@ -479,15 +421,10 @@ class ReferenciaCurvaUnica(BaseModel):
 class CurvaUnica(BaseModel):
     instrumentos: list[PuntoCurvaUnica]
     referencias: list[ReferenciaCurvaUnica] = []
-    # Rango de plazo (en días) con el que se armó la lista: más corto es ruido y más largo estira el eje.
     plazoMinDias: int
     plazoMaxDias: int
-    # Inflación esperada a 12 meses (REM, BCRA), en % anual, y el día en que se guardó: de ahí sale el escenario por defecto de la curva en
-    # pesos. None si todavía no hay dato.
     inflacionEsperadaAnual: Optional[float] = None
     inflacionEsperadaFecha: Optional[date] = None
-    # Último dato mensual de inflación (IPC, ArgentinaDatos, el mismo del Dashboard) y su mes ("sep. 2026"): es el escenario por defecto de la
-    # inflación mensual. None si la fuente no respondió (el front cae a la mensualización del REM).
     inflacionMensualUltima: Optional[float] = None
     inflacionMensualMes: Optional[str] = None
 
@@ -498,9 +435,7 @@ class NotificacionOut(BaseModel):
     ticker: str
     titulo: str
     mensaje: str
-    # Fecha del vencimiento o del pago, si el aviso es de ese tipo.
     fechaEvento: Optional[date] = None
-    # Cuándo se generó, en UTC (con "Z"): el front la muestra en hora local.
     creadaEn: str
     leida: bool
 
@@ -526,13 +461,11 @@ class PuntoDolarEquilibrio(BaseModel):
     familia: FamiliaCurvaUnica
     plazoDias: int
     tir: float
-    # Suba (%) del dólar hasta el vencimiento que iguala al bono con comprar dólares.
     subaDelDolar: float
 
 
 class DolarEquilibrio(BaseModel):
     instrumentos: list[PuntoDolarEquilibrio]
-    # Dólar MEP y CCL de referencia (venta) y su fecha: el front multiplica cada uno por (1 + suba) para dar el dólar de equilibrio.
     dolarMep: Optional[float] = None
     dolarMepFecha: Optional[date] = None
     dolarCcl: Optional[float] = None
@@ -547,7 +480,6 @@ class PuntoInflacion(BaseModel):
 
 class InflacionOut(BaseModel):
     serie: list[PuntoInflacion]
-    # Inflación esperada a 12 meses (REM, BCRA), en % anual, y el día en que se guardó.
     inflacionEsperadaAnual: Optional[float] = None
     inflacionEsperadaFecha: Optional[date] = None
 
@@ -557,7 +489,6 @@ class PuntoInflacionEquilibrio(BaseModel):
     nombre: str
     plazoDias: int
     tirReal: float
-    # Tasa fija en pesos del mismo plazo según la curva de tasa fija, y la inflación que iguala al CER con ella.
     tasaFija: float
     inflacionEquilibrioAnual: float
     inflacionEquilibrioMensual: float
@@ -568,7 +499,6 @@ class InflacionEquilibrio(BaseModel):
     inflacionMensualUltima: Optional[float] = None
     inflacionMensualMes: Optional[str] = None
     inflacionEsperadaAnual: Optional[float] = None
-    # Cuántos instrumentos de tasa fija se usaron para la curva y su R².
     instrumentosTasaFija: int = 0
     r2: Optional[float] = None
 
@@ -577,7 +507,6 @@ class PuntoDolares(BaseModel):
     fecha: date
     mep: Optional[float] = None
     ccl: Optional[float] = None
-    # Dólar oficial (venta, ArgentinaDatos), para la brecha contra el MEP y el CCL.
     oficial: Optional[float] = None
 
 
@@ -586,7 +515,6 @@ class SensibilidadBono(BaseModel):
     nombre: str
     duration: Optional[float] = None
     tir: Optional[float] = None
-    # Variación aproximada del precio (%) por cada +100 pb de riesgo país (negativa si el precio baja), R² y observaciones usadas.
     porCada100pb: float
     r2: float
     observaciones: int

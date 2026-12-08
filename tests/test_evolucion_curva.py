@@ -1,4 +1,4 @@
-"""Tests de evolucion_curva.py: ajuste logarítmico, fecha de comparación y lectura de empinó/aplanó, con puntos armados a mano."""
+"""Tests of the curve evolution."""
 
 import math
 from datetime import date

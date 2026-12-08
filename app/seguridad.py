@@ -1,18 +1,4 @@
-"""Límite de solicitudes por IP y cabeceras de seguridad (RNF-16).
-
-Un único middleware ASGI, sin dependencias nuevas:
-
-- Límite de solicitudes: ventana deslizante en memoria por IP. Hay dos topes (config.py): uno general y otro mucho más bajo para las rutas
-  de acceso (login, registro, Google, verificación y recuperación por mail), que son las que sirven para probar contraseñas o disparar
-  mails. Al pasarse responde 429 con `Retry-After`. Es por proceso: sirve tal cual con un solo proceso de uvicorn (hoy, la EC2), y como
-  defensa en profundidad queda además el límite de nginx (ver deploy/nginx_seguridad.conf).
-- Cabeceras de seguridad en todas las respuestas (HSTS, nosniff, anti-iframe, política de referer y de permisos, y una CSP cerrada: la
-  API solo devuelve JSON). La documentación interactiva (/docs, /redoc) carga scripts de un CDN, así que ahí no se aplica la CSP.
-
-La IP del cliente: detrás de nginx la conexión llega desde loopback y la IP real viene en `X-Real-IP` (o, si no, en el último valor de
-`X-Forwarded-For`, que es el que agrega nginx; los anteriores los puede inventar el cliente). Si la conexión es de loopback y no trae ninguna
-de las dos, no se puede saber quién es: NO se limita (si no, todos los usuarios compartirían un mismo contador) y se avisa una vez en el log.
-"""
+"""Per-IP rate limiting and security headers middleware."""
 
 import logging
 import threading
@@ -38,7 +24,7 @@ RUTAS_DE_ACCESO = {
     ("POST", "/auth/restablecer-password"),
 }
 RUTAS_SIN_CSP = ("/docs", "/redoc", "/openapi.json")
-MAX_CLAVES = 50_000  # tope de IPs recordadas: evita que un atacante llene la memoria cambiando de IP
+MAX_CLAVES = 50_000
 
 CABECERAS = {
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
@@ -51,7 +37,7 @@ CSP_API = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
 
 
 class Limitador:
-    """Ventana deslizante: cuántas solicitudes hizo cada clave en los últimos `ventana` segundos."""
+    """Sliding window request counter."""
 
     def __init__(self, ventana: float):
         self.ventana = ventana
@@ -60,7 +46,7 @@ class Limitador:
         self._ultima_limpieza = time.monotonic()
 
     def permitir(self, clave: str, limite: int, ahora: float | None = None) -> tuple[bool, float]:
-        """(permitido, segundos hasta poder volver a intentar). Solo cuenta las solicitudes permitidas."""
+        """Returns (allowed, seconds to retry)."""
         ahora = time.monotonic() if ahora is None else ahora
         corte = ahora - self.ventana
         with self._lock:
@@ -79,13 +65,13 @@ class Limitador:
         self._ultima_limpieza = ahora
         for clave in [k for k, g in self._golpes.items() if not g or g[-1] <= corte]:
             del self._golpes[clave]
-        if len(self._golpes) >= MAX_CLAVES:  # sigue lleno: se descarta lo más viejo
+        if len(self._golpes) >= MAX_CLAVES:
             for clave in list(self._golpes)[: MAX_CLAVES // 10]:
                 del self._golpes[clave]
 
 
 def ip_cliente(request: Request) -> str | None:
-    """IP real del cliente, o None si la conexión es de loopback sin cabecera de proxy (no se puede saber)."""
+    """Real client IP, or None if unknown."""
     par = request.client.host if request.client else None
     if par is None:
         return None
@@ -140,7 +126,7 @@ class SeguridadMiddleware:
         await self.app(scope, receive, enviar)
 
     def _revisar(self, request: Request, ruta: str) -> float | None:
-        """Segundos de espera si hay que rechazar la solicitud; None si pasa."""
+        """Seconds to wait if the request must be rejected."""
         if not config.RATE_LIMIT_ENABLED or request.method == "OPTIONS" or ruta == "/":
             return None
         ip = ip_cliente(request)

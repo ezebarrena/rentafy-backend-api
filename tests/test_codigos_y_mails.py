@@ -1,4 +1,4 @@
-"""Tests de los códigos por mail y de las plantillas, con una base SQLite en memoria (no tocan la base real)."""
+"""Tests of email codes and templates."""
 
 from datetime import datetime, timedelta
 
@@ -30,8 +30,8 @@ def test_codigo_correcto_sirve_una_sola_vez():
     assert len(c) == 6 and c.isdigit()
     assert codigos.pendiente(db, u, codigos.VERIFICACION)
     assert codigos.verificar(db, u, codigos.VERIFICACION, c, T0 + timedelta(minutes=1))
-    assert not codigos.pendiente(db, u, codigos.VERIFICACION)  # se consumió
-    assert not codigos.verificar(db, u, codigos.VERIFICACION, c, T0 + timedelta(minutes=2))  # no sirve de nuevo
+    assert not codigos.pendiente(db, u, codigos.VERIFICACION)
+    assert not codigos.verificar(db, u, codigos.VERIFICACION, c, T0 + timedelta(minutes=2))
 
 
 def test_el_codigo_no_se_guarda_en_claro_y_se_acepta_con_espacios():
@@ -44,7 +44,7 @@ def test_el_codigo_no_se_guarda_en_claro_y_se_acepta_con_espacios():
 def test_un_codigo_de_verificacion_no_sirve_para_restablecer_la_contrasena():
     db, u = _db()
     c = codigos.emitir(db, u, codigos.VERIFICACION, T0)
-    assert not codigos.verificar(db, u, codigos.RESET, c, T0)  # no hay código de reset emitido
+    assert not codigos.verificar(db, u, codigos.RESET, c, T0)
     r = codigos.emitir(db, u, codigos.RESET, T0)
     assert not codigos.verificar(db, u, codigos.RESET, c if c != r else "000000", T0)
 
@@ -53,7 +53,7 @@ def test_vence_a_los_15_minutos():
     db, u = _db()
     c = codigos.emitir(db, u, codigos.VERIFICACION, T0)
     assert not codigos.verificar(db, u, codigos.VERIFICACION, c, T0 + codigos.VIGENCIA + timedelta(seconds=1))
-    assert not codigos.pendiente(db, u, codigos.VERIFICACION)  # y se descarta
+    assert not codigos.pendiente(db, u, codigos.VERIFICACION)
 
 
 def test_cinco_intentos_fallidos_descartan_el_codigo_aunque_despues_se_acierte():
@@ -62,18 +62,18 @@ def test_cinco_intentos_fallidos_descartan_el_codigo_aunque_despues_se_acierte()
     mal = "000000" if c != "000000" else "111111"
     for _ in range(codigos.MAX_INTENTOS):
         assert not codigos.verificar(db, u, codigos.VERIFICACION, mal, T0)
-    assert not codigos.verificar(db, u, codigos.VERIFICACION, c, T0)  # ya no sirve ni el correcto
+    assert not codigos.verificar(db, u, codigos.VERIFICACION, c, T0)
 
 
 def test_espera_entre_reenvios_y_el_codigo_nuevo_reemplaza_al_anterior():
     db, u = _db()
     primero = codigos.emitir(db, u, codigos.VERIFICACION, T0)
-    assert codigos.emitir(db, u, codigos.VERIFICACION, T0 + timedelta(seconds=30)) is None  # muy pronto
+    assert codigos.emitir(db, u, codigos.VERIFICACION, T0 + timedelta(seconds=30)) is None
     segundo = codigos.emitir(db, u, codigos.VERIFICACION, T0 + codigos.ESPERA_REENVIO)
     assert segundo is not None
     if primero != segundo:
         assert not codigos.verificar(db, u, codigos.VERIFICACION, primero, T0 + codigos.ESPERA_REENVIO)
-    assert db.query(CodigoEmail).count() == 1  # una fila por usuario y propósito
+    assert db.query(CodigoEmail).count() == 1
 
 
 def test_los_mails_traen_el_codigo_el_logo_y_el_nombre_escapado():
@@ -81,7 +81,7 @@ def test_los_mails_traen_el_codigo_el_logo_y_el_nombre_escapado():
         asunto, html, texto = armar("<b>Ana</b>", "123456")
         assert "123456" in asunto and "123456" in texto
         assert "1 2 3 4 5 6" in html and f"cid:{email_templates.CID_LOGO}" in html
-        assert "&lt;b&gt;Ana" in html and "<b>Ana</b>" not in html  # el nombre no puede inyectar HTML
+        assert "&lt;b&gt;Ana" in html and "<b>Ana</b>" not in html
         assert "15 minutos" in html and "15 minutos" in texto
     asunto, html, texto = email_templates.mail_password_cambiada("Ana")
     assert "contraseña" in asunto and "Abrir Rentafy" in html
@@ -96,5 +96,5 @@ def test_el_mensaje_tiene_texto_html_y_el_logo_incrustado():
 
 
 def test_sin_smtp_no_envia_ni_levanta():
-    emailing.SMTP_HOST = ""  # aunque el .env local tenga SMTP, este test no debe mandar un mail de verdad
+    emailing.SMTP_HOST = ""
     assert emailing.enviar("ana@example.com", "asunto", "<p>hola</p>", "hola") is False

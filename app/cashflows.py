@@ -1,7 +1,4 @@
-"""Puerto de rentafy-frontend/src/data/generators.ts (buildFlujos): construye un cronograma
-de flujos de fondos plausible según el tipo de instrumento, usado únicamente para poblar el
-seed de desarrollo (ver seed.py). En producción, FLUJO_FONDO se completa desde la fuente
-externa de compararfondos.com.ar (ver chapter04.tex, "Modelo de datos y fuentes de información")."""
+"""Builds a cash flow schedule (port of the frontend generator)."""
 
 from datetime import date
 
@@ -12,7 +9,6 @@ def _add_months(d: date, months: int) -> date:
     month_index = d.month - 1 + months
     year = d.year + month_index // 12
     month = month_index % 12 + 1
-    # Recorta el día si el mes destino tiene menos días (ej. 31 -> 28/29/30).
     day = min(d.day, [31, 29 if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) else 28,
                       31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1])
     return date(year, month, day)

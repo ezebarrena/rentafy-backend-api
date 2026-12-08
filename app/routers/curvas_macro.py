@@ -1,4 +1,4 @@
-"""Datos de las pestañas "Dólar de equilibrio", "Sensibilidad al riesgo país" y "Riesgo país" de Rendimientos (ver curvas_macro.py). Solo lectura."""
+"""Macro curve endpoints."""
 
 import math
 from collections import defaultdict
@@ -39,14 +39,14 @@ DOLAR_EQUILIBRIO_PLAZO_MAX_DIAS = 5 * 365
 
 @router.get("/riesgo-pais", response_model=list[PuntoRiesgoPais])
 def riesgo_pais(desde: Optional[date] = Query(None, description="Por defecto, desde septiembre de 2021"), ):
-    """Serie diaria de riesgo país (puntos básicos). La fuente es ArgentinaDatos, con un caché de 6 horas."""
+    """Daily country risk series."""
     inicio = desde or date(2021, 9, 1)
     return [PuntoRiesgoPais(fecha=f, valor=v) for f, v in curvas_macro.serie_riesgo_pais() if f >= inicio]
 
 
 @router.get("/inflacion", response_model=InflacionOut)
 def inflacion(desde: Optional[date] = Query(None, description="Por defecto, desde enero de 2021"), db: Session = Depends(get_db_financiera)):
-    """IPC mensual e interanual por mes (ArgentinaDatos, caché de 12 horas) y la inflación esperada a 12 meses (REM) que ya guardamos."""
+    """Monthly, yearly and expected inflation."""
     inicio = desde or date(2021, 1, 1)
     filas = curvas_macro.unir_inflacion(curvas_macro.serie_inflacion("inflacion"), curvas_macro.serie_inflacion("inflacionInteranual"), inicio)
     rem = db.query(IndicadorMacro).filter(IndicadorMacro.nombre == NOMBRE_REM_INFLACION).first()
@@ -59,9 +59,7 @@ def inflacion(desde: Optional[date] = Query(None, description="Por defecto, desd
 
 @router.get("/inflacion-equilibrio", response_model=InflacionEquilibrio)
 def inflacion_equilibrio(db: Session = Depends(get_db_financiera)):
-    """Para cada bono CER (BONCER), la inflación que lo iguala con una tasa fija en pesos del mismo plazo. La tasa fija se estima con la curva
-    logarítmica de los instrumentos a tasa fija (LECAP, BONCAP, bonos en pesos) y solo se calcula dentro del rango de plazos que esa curva cubre:
-    más allá sería extrapolar."""
+    """Break-even inflation per CER bond."""
     instrumentos = db.query(Instrumento).filter(Instrumento.activo.is_(True), Instrumento.moneda == "ARS").all()
     cotizaciones = ultimas_cotizaciones(db, [i.ticker for i in instrumentos])
     puntos = _puntos_curva_unica(instrumentos, cotizaciones, "ARS")
@@ -99,7 +97,7 @@ def inflacion_equilibrio(db: Session = Depends(get_db_financiera)):
 
 @router.get("/dolares", response_model=list[PuntoDolares])
 def dolares(desde: Optional[date] = Query(None, description="Por defecto, desde septiembre de 2021")):
-    """Serie diaria del dólar MEP y del CCL (venta), una fila por fecha. La fuente es ArgentinaDatos, con un caché de 3 horas."""
+    """Daily MEP and CCL rates."""
     inicio = desde or date(2021, 9, 1)
     filas = curvas_macro.unir_dolares(curvas_macro.serie_dolar("mep"), curvas_macro.serie_dolar("ccl"), inicio, curvas_macro.serie_dolar("oficial"))
     return [PuntoDolares(**f) for f in filas]
@@ -107,13 +105,12 @@ def dolares(desde: Optional[date] = Query(None, description="Por defecto, desde 
 
 @router.get("/dolar-equilibrio", response_model=DolarEquilibrio)
 def dolar_equilibrio(db: Session = Depends(get_db_financiera)):
-    """Para los instrumentos en pesos con TIR en pesos nominales (tasa fija, TAMAR y DUAL): cuánto tendría que subir el dólar hasta el
-    vencimiento para igualar al bono. Los BONCER y dólar linked quedan afuera: su TIR no está en pesos nominales. El dólar de referencia es el MEP."""
+    """Break-even exchange rate of peso instruments."""
     instrumentos = db.query(Instrumento).filter(Instrumento.activo.is_(True), Instrumento.moneda == "ARS").all()
     cotizaciones = ultimas_cotizaciones(db, [i.ticker for i in instrumentos])
     serie_mep, serie_ccl = curvas_macro.serie_dolar("mep"), curvas_macro.serie_dolar("ccl")
     mep = serie_mep[-1] if serie_mep else None
-    if mep is None:  # la fuente en vivo no respondió: se cae al último MEP que guardó el job diario
+    if mep is None:
         guardado = db.query(SerieReferencia.fecha, SerieReferencia.valor).filter(SerieReferencia.nombre == "mep").order_by(SerieReferencia.fecha.desc()).first()
         mep = (guardado.fecha, guardado.valor) if guardado else None
     ccl = serie_ccl[-1] if serie_ccl else None
@@ -143,8 +140,7 @@ def dolar_equilibrio(db: Session = Depends(get_db_financiera)):
 
 @router.get("/sensibilidad-riesgo-pais", response_model=SensibilidadRiesgoPais)
 def sensibilidad_riesgo_pais(db: Session = Depends(get_db_financiera)):
-    """Cuánto se movió el precio de cada bono soberano en dólares con cada +100 pb de riesgo país en los últimos dos años. Solo entran los
-    bonos con suficiente historia (los más nuevos quedan afuera)."""
+    """Price sensitivity of sovereign bonds to country risk."""
     hoy = date.today()
     inicio = curvas_macro.desde_ventana(hoy)
     riesgo = {f: v for f, v in curvas_macro.serie_riesgo_pais() if f >= inicio - timedelta(days=10)}
@@ -180,19 +176,17 @@ def sensibilidad_riesgo_pais(db: Session = Depends(get_db_financiera)):
                 observaciones=calculo["observaciones"],
             )
         )
-    resultado.sort(key=lambda b: b.porCada100pb)  # los más expuestos (caída más grande) primero
+    resultado.sort(key=lambda b: b.porCada100pb)
     return SensibilidadRiesgoPais(bonos=resultado, desde=inicio, hasta=hoy)
 
 
-# --- Rendimiento de un grupo de instrumentos (pestaña "Instrumentos" de Analítica) ---------------------------------------------------------------
 VENTANAS_GRUPO = {"7d": 7, "14d": 14, "1m": 30, "3m": 90}
 MAX_GANADORES = 10
-_cache_grupo = CacheTTL(600)  # por (grupo, ventana)
+_cache_grupo = CacheTTL(600)
 
 
 def serie_mediana_del_grupo(precios: dict, pagos: dict, inicio: date, fin: date) -> list[dict]:
-    """Rendimiento total mediano acumulado del grupo desde `inicio`, rueda por rueda: en cada fecha, la mediana del rendimiento de cada instrumento entre
-    `inicio` y esa fecha (solo cuentan los que tienen historia y datos sin dudas; con menos de 3 no se informa). Arranca en 0 % el día de inicio."""
+    """Median cumulative return of a group, session by session."""
     fechas = sorted({f for serie in precios.values() for f, _ in serie if inicio < f <= fin})
     puntos = [{"fecha": inicio.isoformat(), "mediana": 0.0, "n": len(precios)}]
     for f in fechas:
@@ -213,8 +207,7 @@ def grupo_rendimiento(
     ventana: str = Query("1m"),
     db: Session = Depends(get_db_financiera),
 ):
-    """Cómo viene rindiendo un grupo de instrumentos: la mediana de su rendimiento total acumulado en la ventana (serie para el gráfico), y los que más y los que
-    menos rindieron (hasta MAX_GANADORES de cada lado, sin repetir un instrumento en las dos listas). Cada instrumento se mide en su moneda. Es información histórica."""
+    """Return of an instrument group over a window."""
     if ventana not in VENTANAS_GRUPO:
         raise HTTPException(400, f"Ventana inválida «{ventana}»: usá {', '.join(VENTANAS_GRUPO)}")
     clave = (grupo, ventana)
@@ -250,15 +243,13 @@ def grupo_rendimiento(
     return resultado
 
 
-# Una rueda "completa" tiene TIR para al menos esta cantidad de instrumentos; antes de la carga masiva de TIR externa había ruedas con unos pocos datos sueltos.
 RUEDA_COMPLETA_MIN_TIR = 30
 _cache_evolucion = CacheTTL(1800)
 
 
 @router.get("/evolucion-curva")
 def evolucion_de_la_curva(db: Session = Depends(get_db_financiera)):
-    """Cómo estaba la curva de cada grupo (TIR contra duration) hoy, hace una semana y hace un mes, y si se empinó o se aplanó (ver evolucion_curva.py). Solo
-    con las ruedas que tienen TIR cargada para suficientes instrumentos; si no hay datos tan atrás, esa comparación no aparece."""
+    """Yield curve of each group today, a week and a month ago."""
     guardado = _cache_evolucion.obtener()
     if guardado is not None:
         return guardado

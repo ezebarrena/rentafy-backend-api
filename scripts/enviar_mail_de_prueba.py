@@ -1,11 +1,8 @@
-"""Manda un mail de Rentafy de verdad (por el SMTP configurado en .env) para ver cómo llega a una bandeja real.
-Uso, desde la raíz de rentafy-backend-api:
+"""Sends a real test email through the SMTP settings in .env.
 
-    python -m scripts.enviar_mail_de_prueba tu@correo.com            # mail de verificación
-    python -m scripts.enviar_mail_de_prueba tu@correo.com reset      # recuperar contraseña
-    python -m scripts.enviar_mail_de_prueba tu@correo.com aviso      # aviso de contraseña cambiada
-
-Solo manda a la dirección que le pases, con un código de ejemplo (no es un código real de ninguna cuenta).
+    python -m scripts.enviar_mail_de_prueba you@example.com            # verification email
+    python -m scripts.enviar_mail_de_prueba you@example.com reset      # password reset
+    python -m scripts.enviar_mail_de_prueba you@example.com aviso      # password changed notice
 """
 
 import sys

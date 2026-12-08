@@ -1,15 +1,4 @@
-"""Feriados nacionales de Argentina, para que los jobs diarios no corran los días sin rueda.
-
-Fuente: ArgentinaDatos (https://api.argentinadatos.com/v1/feriados/{año}), la misma API pública que ya usa el catálogo para el
-riesgo país y los dólares. Se consulta una vez por año y se guarda en memoria (FERIADOS_VIGENCIA_SEG); si la API no responde se usa
-lo último que se bajó o, si nunca se pudo, la lista de respaldo de este archivo. Nunca levanta: ante la duda un día cuenta como de
-rueda (se prefiere correr un día de más a perder una corrida).
-
-Los "puentes turísticos" (tipo `puente`) NO se descuentan: son días no laborables pero el mercado opera (en el historial de
-cotizaciones hay rueda el 23/3 y el 10/7/2026, y ninguna en los feriados reales). Cualquier otro tipo (inamovible, trasladable…) sí.
-
-Este archivo es idéntico en rentafy-backend-api y en rentafy-servicioIA: si se toca uno, se toca el otro.
-"""
+"""Argentine national holidays, so daily jobs skip non-trading days."""
 
 import json
 import logging
@@ -23,10 +12,9 @@ logger = logging.getLogger("rentafy.feriados")
 
 URL_FERIADOS = "https://api.argentinadatos.com/v1/feriados/{anio}"
 TIMEOUT_SEG = 5
-FERIADOS_VIGENCIA_SEG = 12 * 3600  # un feriado nuevo (decreto) se levanta a más tardar al día siguiente
+FERIADOS_VIGENCIA_SEG = 12 * 3600
 REINTENTO_TRAS_FALLA_SEG = 15 * 60
 
-# Respaldo si la API no responde (sin los puentes). Hay que sumar el año siguiente antes de que empiece.
 FERIADOS_RESPALDO: dict[int, frozenset[date]] = {
     2026: frozenset(
         date.fromisoformat(f)
@@ -38,12 +26,12 @@ FERIADOS_RESPALDO: dict[int, frozenset[date]] = {
     )
 }
 
-_cache: dict[int, tuple[float, frozenset[date]]] = {}  # año -> (válido hasta, feriados), en time.monotonic()
+_cache: dict[int, tuple[float, frozenset[date]]] = {}
 _candado = threading.Lock()
 
 
 def _contexto_ssl() -> ssl.SSLContext:
-    """Los certificados del sistema; si está `certifi` se usan los suyos (el Python de python.org en macOS no trae los del sistema)."""
+    """SSL context using certifi when available."""
     try:
         import certifi
 
@@ -83,10 +71,10 @@ def es_feriado(fecha: date) -> bool:
 
 
 def es_dia_de_rueda(fecha: date) -> bool:
-    """Lunes a viernes que no es feriado nacional."""
+    """Weekday that is not a holiday."""
     return fecha.weekday() < 5 and not es_feriado(fecha)
 
 
 def es_primer_dia_de_rueda_de_la_semana(fecha: date) -> bool:
-    """Para los jobs semanales (antes "los lunes"): corren el primer día hábil de la semana, o sea el martes si el lunes fue feriado."""
+    """Whether it is the first trading day of the week."""
     return es_dia_de_rueda(fecha) and not any(es_dia_de_rueda(fecha - timedelta(days=k)) for k in range(1, fecha.weekday() + 1))

@@ -1,11 +1,4 @@
-"""Mails de Rentafy (verificación de cuenta, recuperación de contraseña, aviso de cambio de contraseña).
-
-HTML pensado para clientes de correo, no para navegadores: maquetado con tablas, estilos en línea y sin fuentes web ni
-SVG (Gmail y Outlook los ignoran). El logo va incrustado en el mismo mail (cid:logo-rentafy, ver emailing.py), así se ve
-sin depender de que el cliente cargue imágenes externas. Cada mail trae también su versión en texto plano.
-
-Colores: los de la app (turquesa de marca #06b6d4, su variante oscura #0e7490) y el azul marino del logo (#082b5c).
-"""
+"""Email templates."""
 
 from datetime import datetime, timezone
 from html import escape
@@ -48,7 +41,7 @@ def _bloque_codigo(codigo: str) -> str:
 
 
 def _envolver(preheader: str, titulo: str, cuerpo: str, pie_seguridad: str) -> str:
-    """Marco común de todos los mails: logo, título, cuerpo, aviso de seguridad y pie."""
+    """Common layout of all emails."""
     return f"""<!DOCTYPE html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">
@@ -73,7 +66,7 @@ def _envolver(preheader: str, titulo: str, cuerpo: str, pie_seguridad: str) -> s
 
 
 def mail_verificacion(nombre: str, codigo: str) -> tuple[str, str, str]:
-    """(asunto, html, texto) del mail que confirma el correo de una cuenta nueva."""
+    """Account verification email (subject, html, text)."""
     asunto = f"Tu código de verificación de Rentafy: {codigo}"
     cuerpo = (
         f"{escape(_saludo(nombre))}<br>Gracias por crear tu cuenta en Rentafy. Ingresá este código para confirmar tu correo "
@@ -88,7 +81,7 @@ def mail_verificacion(nombre: str, codigo: str) -> tuple[str, str, str]:
 
 
 def mail_reset(nombre: str, codigo: str) -> tuple[str, str, str]:
-    """(asunto, html, texto) del mail con el código para restablecer la contraseña."""
+    """Password reset email (subject, html, text)."""
     asunto = f"Código para restablecer tu contraseña de Rentafy: {codigo}"
     cuerpo = (
         f"{escape(_saludo(nombre))}<br>Recibimos un pedido para restablecer la contraseña de tu cuenta. Ingresá este código "
@@ -103,9 +96,9 @@ def mail_reset(nombre: str, codigo: str) -> tuple[str, str, str]:
 
 
 def mail_password_cambiada(nombre: str, cuando: datetime | None = None) -> tuple[str, str, str]:
-    """(asunto, html, texto) del aviso de que la contraseña se cambió (por si no fue el dueño de la cuenta)."""
+    """Password changed notice (subject, html, text)."""
     asunto = "Cambiamos la contraseña de tu cuenta de Rentafy"
-    instante = (cuando or datetime.utcnow()).replace(tzinfo=timezone.utc)  # la base guarda UTC sin zona
+    instante = (cuando or datetime.utcnow()).replace(tzinfo=timezone.utc)
     momento = instante.astimezone(ZoneInfo("America/Argentina/Buenos_Aires")).strftime("%d/%m/%Y a las %H:%M (hora de Argentina)")
     cuerpo = (
         f"{escape(_saludo(nombre))}<br>Te avisamos que la contraseña de tu cuenta se cambió el {momento}. Si fuiste vos, no tenés "

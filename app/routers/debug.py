@@ -1,8 +1,4 @@
-"""Herramienta de TESTEO INTERNO — no es parte del producto final. Desglosa paso a paso cómo
-se combinan los 4 factores (ya calculados por rentafy-servicioIA, ver ese repo /debug/{ticker}
-para el desglose de CADA factor) en el Score final: pesos por perfil, ajuste por plazo de
-inversión, y la redistribución cuando falta algún factor (RNF-29).
-"""
+"""Internal testing tool that breaks down a Score."""
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -14,7 +10,6 @@ from ..scoring import MINIMO_FACTORES_AUSENTES_PARA_ANULAR, AJUSTE_PLAZO, PESOS_
 from ..schemas import PerfilInversor, PlazoInversion
 from ..serializers import ultimas_cotizaciones, ultimos_scoring
 
-# Todo este router es de testeo interno: solo admins (ver require_admin en deps.py).
 router = APIRouter(prefix="/instrumentos", tags=["debug"], dependencies=[Depends(require_admin)])
 
 
@@ -44,8 +39,6 @@ def _pesos_explicado(db: Session, ticker: str, perfil: PerfilInversor, plazo: Pl
     faltantes = [k for k, v in factores.items() if v is None]
     peso_total = sum(pesos_finales[k] for k in presentes)
     numerador = sum(v * pesos_finales[k] for k, v in presentes.items())
-    # El Score que se devuelve sale del MISMO cálculo que ven los usuarios (scoring.score_de_fila): con 2 o más factores ausentes no hay Score, y se suma el ajuste por horizonte.
-    # La fórmula de abajo es solo la explicación paso a paso de la parte de los factores.
     base = score_base(sc.rendimiento, sc.riesgo, sc.liquidez, sc.estabilidad, perfil, plazo, pesos_base)
     ajuste_h = ajuste_para(instrumento, sc.fecha_calculo, perfil, plazo, sc.riesgo)
     score = score_de_fila(sc, instrumento, perfil, plazo, pesos_base)
@@ -116,10 +109,7 @@ def pesos_explicado(
     perfil: PerfilInversor = Query("moderado"),
     plazo: PlazoInversion = Query("mediano"),
 ):
-    """TESTEO INTERNO: cómo se combinan los 4 factores YA CALCULADOS (ver Scoring) en el Score
-    final para `perfil`/`plazo` — pesos vigentes, ajuste por plazo, redistribución si falta
-    algún factor. Para el desglose de CÓMO se llegó a cada factor en sí, ver
-    rentafy-servicioIA GET /debug/{ticker} (o /debug-completo acá mismo, que ya lo incluye)."""
+    """Internal: how the factors combine into the Score for a profile."""
     return _pesos_explicado(db, ticker, perfil, plazo)
 
 
@@ -130,14 +120,7 @@ def debug_completo(
     perfil: PerfilInversor = Query("moderado"),
     plazo: PlazoInversion = Query("mediano"),
 ):
-    """TESTEO INTERNO: junta pesos-explicado (acá mismo) con el desglose de cada factor de
-    rentafy-servicioIA (GET /debug/{ticker}), en una sola respuesta.
-
-    El navegador de quien usa /app/debug-score NUNCA le pega directo a rentafy-servicioIA: ese
-    servicio escucha en 127.0.0.1 en la EC2 a propósito (ver rentafy-servicioIA/deploy/
-    rentafy-servicioia.service) — no está expuesto a internet, ni lo va a estar. Este backend
-    SÍ puede llegar a él porque corre en la MISMA máquina (ver IA_SERVICE_URL en config.py);
-    hace de único punto de entrada público para esta pantalla de testeo."""
+    """Internal: full Score breakdown including AI service details."""
     ticker = ticker.upper()
     pesos = _pesos_explicado(db, ticker, perfil, plazo)
     factores = consultar_ia(f"/debug/{ticker}", timeout=10)

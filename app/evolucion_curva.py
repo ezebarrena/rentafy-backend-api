@@ -1,8 +1,4 @@
-"""Evolución de la curva de rendimientos de un grupo: cómo estaba hoy, hace una semana y hace un mes (misma curva logarítmica TIR = a + b·ln(duration) de las
-curvas por grupo), y si se "empinó" (los plazos largos subieron más que los cortos) o se "aplanó" (al revés). Es información histórica, no una recomendación.
-
-El corte de "empinó/aplanó" usa dos plazos fijos (los de hoy: el 20 % más corto y el 20 % más largo del grupo) para comparar siempre lo mismo; la pendiente es la
-diferencia de TIR entre ambos sobre la curva ajustada de cada fecha."""
+"""Yield curve evolution of a group over time."""
 
 import math
 from datetime import date, timedelta
@@ -10,18 +6,15 @@ from typing import Optional
 
 from .regresion_curva import ajuste_logaritmico
 
-# Duration mínima (años) para que un punto entre en el ajuste: más corto, la TIR anualizada es ruido (mismo criterio que las curvas por grupo).
 DURATION_MINIMA = 0.15
 MINIMO_PUNTOS = 3
-# Cambio de pendiente (en puntos porcentuales de TIR) por debajo del cual se dice que la curva "casi no cambió de forma".
 UMBRAL_FORMA_PP = 0.25
-# Días de tolerancia al buscar la fecha de comparación: se toma la rueda más cercana hacia atrás, como mucho este margen antes de la fecha pedida.
 TOLERANCIA_DIAS = 5
 COMPARACIONES = (("1 semana", 7), ("1 mes", 30))
 
 
 def ajustar(puntos: list[tuple[float, float]]) -> Optional[tuple[float, float, float]]:
-    """(a, b, r²) de TIR = a + b·ln(duration) por mínimos cuadrados; None si no se puede ajustar."""
+    """Fits yield = a + b·ln(duration); returns (a, b, r²) or None."""
     validos = [(d, t) for d, t in puntos if d >= DURATION_MINIMA]
     if len(validos) < MINIMO_PUNTOS:
         return None
@@ -29,7 +22,7 @@ def ajustar(puntos: list[tuple[float, float]]) -> Optional[tuple[float, float, f
 
 
 def fecha_de_comparacion(fechas: list[date], hoy: date, dias: int) -> Optional[date]:
-    """La rueda más cercana hacia atrás a `hoy - dias` (con hasta TOLERANCIA_DIAS de margen); None si no hay datos tan atrás."""
+    """Closest earlier session to compare against."""
     objetivo = hoy - timedelta(days=dias)
     candidatas = [f for f in fechas if objetivo - timedelta(days=TOLERANCIA_DIAS) <= f <= objetivo]
     return max(candidatas) if candidatas else None
@@ -51,8 +44,7 @@ def _lectura(delta_pendiente: float) -> str:
 
 
 def evolucion_de_grupo(por_fecha: dict[date, list[tuple[float, float]]], hoy: date, fechas_disponibles: list[date]) -> Optional[dict]:
-    """Curvas de `hoy` y de las fechas de comparación para un grupo. `por_fecha` trae, por rueda, los (duration, TIR) de los instrumentos del grupo.
-    None si hoy no se puede ajustar (el grupo no tiene instrumentos suficientes)."""
+    """Today's and past curves of a group."""
     ajuste_hoy = ajustar(por_fecha.get(hoy, []))
     if ajuste_hoy is None:
         return None

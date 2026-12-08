@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Corre EN la EC2 (vía SSH desde GitHub Actions, o a mano) después de que el código
-# ya está actualizado en el working tree. Instala dependencias y reinicia el servicio.
+# Runs on the EC2 instance after the code has been updated.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

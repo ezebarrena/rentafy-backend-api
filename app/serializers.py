@@ -1,15 +1,9 @@
-"""Arma las respuestas Instrumento a partir de las filas de Instrumento/Cotizacion/Scoring,
-combinando la cotización y el scoring más recientes de cada instrumento.
-
-El score y los factores son opcionales (RNF-29, "tratamiento de datos faltantes"): un
-instrumento recién importado desde una fuente de mercado (ver ingest.py) tiene cotización
-pero todavía no tiene Scoring calculado, dado que ese cálculo es responsabilidad de un
-componente separado (el Servicio de IA, fuera del alcance de este backend)."""
+"""Builds instrument responses from database rows."""
 
 from datetime import date, timedelta
 
 from sqlalchemy import desc, func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from .models_financiera import Cotizacion, Instrumento, Scoring
 from .schemas import (
@@ -25,25 +19,17 @@ from .schemas import (
     VariacionPeriodo,
 )
 from .cache_ttl import CacheTTL
-from .lectura_perfil import armar_lectura, armar_retorno_esperado, restricciones_operativas
+from .lectura_perfil import armar_lectura, armar_retorno_esperado, dias_sin_cotizar, restricciones_operativas
 from .resumen_texto import resumen_completo, resumen_corto
 from .scoring import ajuste_para, condicion_scoring_real, es_scoring_real, score_base, score_de_fila
 
-# (días, para no repetir el número mágico en la query y en el schema de respuesta). Ver análisis
-# de factibilidad: 7/14/30/90 tienen cobertura real hoy en casi todo el catálogo; 180/365 se van
-# llenando solos con el tiempo (la mayoría del catálogo todavía no acumula esa antigüedad de
-# ingesta diaria real) — se devuelven igual, con `variacion=None`, en vez de omitirse.
 DIAS_VARIACION_PERIODO = (7, 14, 30, 90, 180, 365)
 
 
 def _variaciones_periodo(
     cotizaciones: list[Cotizacion], precio_actual: float, hoy: date
 ) -> list[VariacionPeriodo]:
-    """Para cada ventana, busca —dentro del historial YA CARGADO de `instrumento.cotizaciones`
-    (mismo relationship que usa `_ultima_cotizacion`, sin queries nuevas)— la más cercana a
-    (hoy - dias) sin pasarse: no necesariamente exacta, el mercado no opera todos los días
-    calendario. Solo se usa en el detalle de un instrumento puntual (no en listados): traer el
-    historial completo de cientos de tickers para paginar sería otra historia."""
+    """Price change for each window."""
     resultado = []
     for dias in DIAS_VARIACION_PERIODO:
         objetivo = hoy - timedelta(days=dias)
@@ -56,12 +42,6 @@ def _variaciones_periodo(
             resultado.append(VariacionPeriodo(dias=dias, variacion=variacion, fechaReferencia=fila.fecha))
     return resultado
 
-# Cortes del badge "Bajo/Medio/Alto" mostrado en toda la app (InstrumentTable, filtros,
-# Dashboard) sobre el factor Riesgo real (0-100, donde MÁS alto = MÁS seguro — ver
-# rentafy-servicioIA/app/factores/riesgo.py). Reemplaza la heurística vieja de
-# ingest.py:_derivar_riesgo (que solo miraba duration, fija desde el ingreso y nunca se
-# actualizaba con el Scoring diario) — ahora el badge refleja el mismo número que ya se usa
-# para calcular el Score, calificación crediticia de ONs incluida.
 RIESGO_BUCKET_BAJO_MINIMO = 66.0
 RIESGO_BUCKET_MEDIO_MINIMO = 33.0
 
@@ -88,11 +68,7 @@ def _ultimo_scoring(instrumento: Instrumento):
 
 
 def ultimas_cotizaciones(db: Session, tickers: list[str]) -> dict[str, Cotizacion]:
-    """Última Cotizacion de cada ticker en UNA sola query (DISTINCT ON de Postgres, requiere
-    que el ORDER BY empiece por la misma columna del DISTINCT ON). Para un listado de N
-    instrumentos, esto reemplaza las N consultas que dispara acceder a
-    `instrumento.cotizaciones` por cada uno (esa relación carga el historial completo del
-    ticker solo para quedarse con el más reciente) — el mismo resultado, sin el N+1."""
+    """Latest quote of each ticker in one query."""
     if not tickers:
         return {}
     filas = (
@@ -106,7 +82,7 @@ def ultimas_cotizaciones(db: Session, tickers: list[str]) -> dict[str, Cotizacio
 
 
 def ultimos_scoring(db: Session, tickers: list[str]) -> dict[str, Scoring]:
-    """Ídem `ultimas_cotizaciones` pero para Scoring."""
+    """Latest scoring of each ticker in one query."""
     if not tickers:
         return {}
     filas = (
@@ -131,6 +107,14 @@ def _score(
     return score_de_fila(sc, instrumento, perfil, plazo, pesos_base)
 
 
+_ULTIMA_RUEDA = CacheTTL(1800)
+
+
+def _ultima_rueda(db: Session) -> date | None:
+    """Latest date with quotes, cached."""
+    return _ULTIMA_RUEDA.obtener_o_calcular(lambda: db.query(func.max(Cotizacion.fecha)).scalar())
+
+
 def _lectura_perfil(
     sc,
     instrumento: Instrumento,
@@ -140,7 +124,7 @@ def _lectura_perfil(
     cot: Cotizacion,
     tir_nominal_estimada: float | None,
 ) -> LecturaPerfil | None:
-    """Texto y veredicto para el perfil y el horizonte pedidos (ver lectura_perfil.py). None sin Scoring o con el Score sin calcular."""
+    """Verdict and text for a profile and horizon."""
     if sc is None:
         return None
     base = score_base(sc.rendimiento, sc.riesgo, sc.liquidez, sc.estabilidad, perfil, plazo, pesos_base)
@@ -150,18 +134,17 @@ def _lectura_perfil(
     factores = {"rendimiento": sc.rendimiento, "riesgo": sc.riesgo, "liquidez": sc.liquidez, "estabilidad": sc.estabilidad}
     anios = (instrumento.vencimiento - sc.fecha_calculo).days / 365.0
     retorno = armar_retorno_esperado(cot.tir, tir_nominal_estimada, instrumento.subtipo, cot.duration, anios, instrumento.moneda, plazo)
-    dias_sin_cotizar = max(0, (sc.fecha_calculo - cot.fecha).days)
-    restricciones = restricciones_operativas(instrumento.liquidez, bool(cot.precio_stale), dias_sin_cotizar)
+    antiguedad = dias_sin_cotizar(sc.fecha_calculo, cot.fecha, _ultima_rueda(object_session(instrumento)))
+    restricciones = restricciones_operativas(instrumento.liquidez, bool(cot.precio_stale), antiguedad)
     return armar_lectura(base, ajuste, factores, perfil, plazo, retorno, restricciones)
 
 
-# "Nuevo": primera cotización dentro de esta ventana. Solo cuenta si la base ya tenía historia más vieja que el doble de la ventana (si no, en una base recién armada todo sería nuevo).
 VENTANA_NUEVO_DIAS = 14
 _NUEVOS = CacheTTL(1800)
 
 
 def tickers_nuevos(db: Session) -> frozenset[str]:
-    """Tickers cuya primera Cotizacion es de los últimos VENTANA_NUEVO_DIAS días (en memoria 30 min: es una agrupación sobre toda la historia)."""
+    """Recently listed tickers, cached."""
 
     def calcular() -> frozenset[str]:
         filas = db.query(Cotizacion.instrumento_ticker, func.min(Cotizacion.fecha)).group_by(Cotizacion.instrumento_ticker).all()
@@ -183,10 +166,7 @@ def to_list_item(
     pesos_base: dict[PerfilInversor, PesosPerfil] | None = None,
     nuevos: frozenset[str] = frozenset(),
 ) -> InstrumentoListItem | None:
-    """`cot`/`sc`: si el llamador ya los resolvió en batch (ver `ultimas_cotizaciones`/
-    `ultimos_scoring`, para listados de muchos instrumentos), se usan tal cual — si no, cae
-    al lookup vía relationship (instrumento por instrumento, para el caso de un solo
-    instrumento donde el batch no aporta nada)."""
+    """Builds a list item, reusing preloaded rows."""
     if cot is None:
         cot = _ultima_cotizacion(instrumento)
     if cot is None:
@@ -215,9 +195,7 @@ def to_list_item(
 
 
 def _tir_nominal_estimada(instrumento: Instrumento, tir: float | None, rem_inflacion_12m: float | None) -> float | None:
-    """Ver bcra.py: compuesta, no aditiva — (1+real)*(1+inflación esperada)-1. Solo tiene
-    sentido para BONCER, que cotiza en tasa real porque el capital ya se ajusta por CER
-    (ver ingest.py:tir_sufijo)."""
+    """Estimated nominal yield of CER bonds."""
     if instrumento.subtipo != "BONCER" or tir is None or rem_inflacion_12m is None:
         return None
     return round((1 + tir / 100) * (1 + rem_inflacion_12m / 100) * 100 - 100, 2)

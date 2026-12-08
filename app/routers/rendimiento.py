@@ -1,5 +1,4 @@
-"""Rendimiento de los instrumentos: por tipo de activo (home) y de los favoritos del usuario contra la inflación, el dólar y el
-plazo fijo. Cálculo en rendimientos.py; series de referencia en referencias.py. Es información histórica, no una proyección."""
+"""Instrument returns by type and for user favorites."""
 
 from collections import Counter, defaultdict
 from datetime import date, timedelta
@@ -16,7 +15,7 @@ from ..models_no_financiera import Usuario
 
 router = APIRouter(tags=["rendimiento"])
 
-_cache = CacheTTL(600)  # por ventana
+_cache = CacheTTL(600)
 
 
 def _dias(ventana: str) -> int:
@@ -30,7 +29,7 @@ def _ultima_fecha(db: Session) -> date | None:
 
 
 def _precios_y_flujos(db: Session, tickers: list[str] | None, desde: date, hasta: date):
-    """Precios (sin los "stale") y flujos de los tickers dados (o de todos, si es None) para el rango pedido."""
+    """Prices and cash flows for the requested tickers and range."""
     consulta = db.query(Cotizacion.instrumento_ticker, Cotizacion.fecha, Cotizacion.precio).filter(
         Cotizacion.precio_stale.is_(False), Cotizacion.precio > 0, Cotizacion.fecha >= desde, Cotizacion.fecha <= hasta
     )
@@ -51,8 +50,7 @@ def _precios_y_flujos(db: Session, tickers: list[str] | None, desde: date, hasta
 
 @router.get("/rendimiento/tipos")
 def rendimiento_por_tipo(ventana: str = Query("14d"), db: Session = Depends(get_db_financiera)):
-    """Mediana del rendimiento total de cada tipo de activo en la ventana (cada instrumento en SU moneda: los bonos y las ON en
-    dólares se miden en dólares). Solo cuentan instrumentos con historia suficiente y sin datos dudosos."""
+    """Median total return per asset type."""
     dias = _dias(ventana)
     guardado = _cache.obtener(ventana)
     if guardado is not None:
@@ -66,24 +64,23 @@ def rendimiento_por_tipo(ventana: str = Query("14d"), db: Session = Depends(get_
     precios, pagos = _precios_y_flujos(db, list(instrumentos), inicio - timedelta(days=15), fin)
 
     por_grupo: dict[str, list[float]] = defaultdict(list)
-    ok_por_grupo: dict[str, list[str]] = defaultdict(list)  # tickers con rendimiento válido: son los que arman la serie del gráfico
+    ok_por_grupo: dict[str, list[str]] = defaultdict(list)
     monedas: dict[str, Counter] = defaultdict(Counter)
-    filtro: dict[str, tuple[str, str | None]] = {}  # grupo -> (tipo, subtipo): lo que necesita la lista de instrumentos para filtrar
+    filtro: dict[str, tuple[str, str | None]] = {}
     for ticker, inst in instrumentos.items():
         r = rendimientos.calcular(precios.get(ticker, []), pagos.get(ticker, []), inicio, fin)
         grupo = inst.subtipo or inst.tipo
-        por_grupo[grupo]  # el tipo aparece aunque ninguno de sus instrumentos tenga historia suficiente (n = 0)
+        por_grupo[grupo]
         monedas[grupo][inst.moneda] += 1
         filtro[grupo] = (inst.tipo, inst.subtipo)
         if r.estado == "ok":
             por_grupo[grupo].append(r.retorno)
             ok_por_grupo[grupo].append(ticker)
 
-    # Import acá y no arriba: curvas_macro ya importa de este módulo (sería circular).
     from .curvas_macro import serie_mediana_del_grupo
 
     def serie(g: str) -> list[dict]:
-        """Mediana acumulada del grupo rueda por rueda en la ventana (para el gráfico del home); vacía si el grupo no tiene instrumentos suficientes."""
+        """Cumulative median series of a group."""
         tickers = ok_por_grupo.get(g, [])
         if len(tickers) < rendimientos.MINIMO_PARA_MEDIANA:
             return []
@@ -114,12 +111,9 @@ def rendimiento_favoritos(
     usuario: Usuario = Depends(require_pro),
     db: Session = Depends(get_db_financiera),
 ):
-    """Cuánto habrían rendido, EN PESOS, los favoritos del usuario en la ventana (o desde que cada uno se agregó, con
-    ventana=desde), contra la inflación (UVA), el dólar MEP y un plazo fijo del mismo período. Los instrumentos en dólares se
-    pasan a pesos con el MEP de cada fecha, para que sean comparables con la inflación."""
+    """Return in pesos of the user's favorites."""
     desde_alta = ventana == "desde"
     fin = _ultima_fecha(db)
-    # "mes" = lo que va del mes en curso: desde el último día del mes anterior hasta la última rueda.
     dias = None if desde_alta else (fin.day if ventana == "mes" and fin else _dias("1m" if ventana == "mes" else ventana))
     favoritos = {f.instrumento_ticker: f.creado_en.date() for f in usuario.favoritos}
     vacio = {"ventana": ventana, "desde": None, "hasta": fin.isoformat() if fin else None, "instrumentos": [], "cartera": None, "referencias": []}
@@ -184,14 +178,12 @@ def rendimiento_favoritos_mensual(
     usuario: Usuario = Depends(require_pro),
     db: Session = Depends(get_db_financiera),
 ):
-    """Mes por mes (los últimos MESES_GRAFICO, el actual hasta la última rueda), cuánto rindieron EN PESOS los favoritos actuales del
-    usuario (promedio simple, sin importar cuándo se agregaron) contra la inflación (UVA), el dólar MEP y un plazo fijo del mismo mes."""
+    """Monthly returns of favorites in pesos."""
     fin = _ultima_fecha(db)
     tickers = [f.instrumento_ticker for f in usuario.favoritos]
     if fin is None or not tickers:
         return {"meses": []}
 
-    # Cada mes va del último día del anterior al último día del mes (o a `fin`, el mes en curso).
     tramos = []
     for k in range(MESES_GRAFICO - 1, -1, -1):
         mes, anio = fin.month - k, fin.year

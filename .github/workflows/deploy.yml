@@ -1,12 +1,6 @@
 name: Deploy a EC2
 
-# Prod está encendido de lunes a viernes de 17 a 20 hs (ver deploy/ventana_prod.sh); fuera de esa ventana la EC2 está apagada y un deploy por SSH no
-# tiene a dónde conectarse. Por eso:
-#  - push a main: si prod está encendido, despliega en el momento; si está apagado lo avisa SIN fallar, y el cambio se despliega solo
-#    en la próxima ventana (el siguiente disparo programado).
-#  - programado, lunes a viernes 17:05 hs de Argentina (20:05 UTC): espera a que prod termine de encenderse y despliega lo último de main,
-#    antes de que corran los jobs de las 18:00. Si prod no responde tras ~10 minutos, el job falla para que se note.
-#  - a mano (workflow_dispatch): igual que el programado; sirve para desplegar de urgencia después de encender prod con ventana_prod.sh encender.
+# Production only runs Mon-Fri 17:00-20:00 (see ventana_prod.sh), so the deploy also runs on a schedule.
 on:
   push:
     branches: [main]
@@ -23,7 +17,7 @@ jobs:
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
         run: |
-          # Un push solo mira una vez; el disparo programado o manual espera hasta ~10 minutos a que termine de arrancar.
+          # A push checks once; scheduled or manual runs wait up to ~10 minutes for the instance.
           intentos=1
           if [ "${{ github.event_name }}" != "push" ]; then intentos=20; fi
           for i in $(seq 1 "$intentos"); do
@@ -53,10 +47,7 @@ jobs:
           script: |
             set -e
             cd /home/ec2-user/rentafy-backend-api
-            # El repo es privado: git en la sesión SSH no tiene credenciales propias, así que
-            # se autentica el fetch puntual embebiendo el GITHUB_TOKEN de la Action en la URL
-            # (Basic, no Bearer — el servidor git de GitHub solo acepta Basic), sin tocar la
-            # config git guardada en el servidor.
+            # Private repo: the fetch authenticates with the workflow token.
             git fetch "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/ezebarrena/rentafy-backend-api.git" main
             git reset --hard FETCH_HEAD
             bash deploy/deploy.sh

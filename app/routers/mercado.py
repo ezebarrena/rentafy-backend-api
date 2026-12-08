@@ -1,10 +1,4 @@
-"""RF-07/RF-11/RF-12: obtención de datos financieros desde fuentes externas, con manejo de
-fallos que preserva el último valor disponible (RNF-09).
-
-Este router concentra las llamadas salientes a ArgentinaDatos (inflación/REM) y dispara la
-integración con compararfondos.com.ar (la fuente central para TIR/duration/flujos, ver
-ingest.py) vía POST /mercado/importar/compararfondos.
-"""
+"""Market data import and indicator endpoints."""
 
 import logging
 import threading
@@ -37,9 +31,6 @@ _MESES_ES = [
 
 logger = logging.getLogger("rentafy.mercado")
 
-# Inflación mensual y REM salen de fuentes externas que publican una vez por MES, pero se pedían en vivo en cada carga del Dashboard (0,8 a 1,6 s de
-# bloqueo por request). Se guardan en memoria una hora; si la fuente falla se sirve el último valor bueno aunque haya vencido (RNF-09: mejor un dato de hace
-# unas horas que "—"), y solo si nunca hubo uno se propaga el error y el endpoint muestra el valor de referencia.
 TTL_FUENTE_MENSUAL_SEG = 3600
 _cache_fuentes: dict[str, tuple[float, dict]] = {}
 _lock_fuentes = threading.Lock()
@@ -65,7 +56,7 @@ def _con_cache_de_fuente(nombre: str):
             return dato
 
         envuelta.__name__, envuelta.__doc__ = funcion.__name__, funcion.__doc__
-        envuelta.limpiar_cache = lambda: _cache_fuentes.pop(nombre, None)  # para las pruebas
+        envuelta.limpiar_cache = lambda: _cache_fuentes.pop(nombre, None)
         return envuelta
 
     return decorador
@@ -73,7 +64,7 @@ def _con_cache_de_fuente(nombre: str):
 
 @_con_cache_de_fuente("inflacion_mensual")
 def _inflacion_mensual() -> dict:
-    """Último dato de inflación mensual (IPC) publicado, con el mes al que corresponde."""
+    """Latest published monthly CPI."""
     response = requests.get(ARGENTINADATOS_INFLACION_URL, timeout=5)
     response.raise_for_status()
     filas = response.json()
@@ -98,12 +89,9 @@ def _inflacion_mensual() -> dict:
 
 @_con_cache_de_fuente("rem_inflacion")
 def _rem_inflacion_esperada() -> dict:
-    """Inflación esperada a 12 meses (REM, BCRA) — mismo criterio que _inflacion_mensual(): la
-    encuesta es mensual, así que se guarda en memoria una hora (ver _con_cache_de_fuente); Dólar CCL/MEP y
-    Riesgo País, que sí varían dentro del día, viven en la tabla cache que mantiene el job de las 18:05."""
+    """Expected 12-month inflation (REM)."""
     response = requests.get(REM_INFLACION_12M_URL, timeout=10)
     response.raise_for_status()
-    # "detalle" viene descendente por fecha (el más reciente primero, ver financial_utils.py).
     detalle = response.json()["results"][0]["detalle"]
     ultimo, anterior = detalle[0], (detalle[1] if len(detalle) > 1 else None)
     fecha = datetime.strptime(ultimo["fecha"], "%Y-%m-%d")
@@ -112,7 +100,7 @@ def _rem_inflacion_esperada() -> dict:
     detalle_txt, tendencia = None, "neutral"
     if anterior is not None:
         delta = ultimo["valor"] - anterior["valor"]
-        tendencia = "positiva" if delta < 0 else ("negativa" if delta > 0 else "neutral")  # bajar es buena noticia
+        tendencia = "positiva" if delta < 0 else ("negativa" if delta > 0 else "neutral")
         fecha_anterior = datetime.strptime(anterior["fecha"], "%Y-%m-%d")
         mes_anterior_label = f"{_MESES_ES[fecha_anterior.month - 1]} {fecha_anterior.year}"
         valor_anterior = f"{anterior['valor']:.1f}".replace(".", ",")
@@ -123,11 +111,7 @@ def _rem_inflacion_esperada() -> dict:
 
 @router.post("/importar/compararfondos")
 def importar_bonos_compararfondos(db: Session = Depends(get_db_financiera)):
-    """Dispara la importación en vivo desde compararfondos.com.ar (RF-07/RF-08).
-
-    En producción esto correría como un job periódico (ver RNF-05, "procesamiento
-    asincrónico"); acá es un endpoint disparado manualmente para poder probarlo.
-    """
+    """Triggers the live import from compararfondos.com.ar."""
     try:
         return importar_compararfondos(db)
     except requests.RequestException as exc:
@@ -136,47 +120,32 @@ def importar_bonos_compararfondos(db: Session = Depends(get_db_financiera)):
 
 @router.post("/completar-tir")
 def completar_tir(db: Session = Depends(get_db_financiera)):
-    """Dispara manualmente el relleno de TIR externa (ver tir_externo.py) sin esperar al
-    horario programado (18:07 ART). Pensado para correr DESPUÉS de
-    POST /mercado/importar/compararfondos — si se llama antes, simplemente no encuentra
-    cotizaciones de hoy con TIR faltante todavía y no completa nada."""
+    """Manually fills missing yields."""
     return completar_tir_faltante(db)
 
 
 @router.post("/importar/cauciones")
 def importar_cauciones_endpoint(db: Session = Depends(get_db_financiera)):
-    """Dispara manualmente la actualización de tasas de caución (ver cauciones.py) sin esperar
-    al horario programado (18:09 ART). Sin dependencia de orden con los otros imports."""
+    """Manually updates repo rates."""
     return importar_cauciones(db)
 
 
 @router.post("/importar/calificaciones")
 def importar_calificaciones_endpoint(db: Session = Depends(get_db_financiera)):
-    """Vuelca la tabla curada a mano de calificaciones crediticias por emisor (ver
-    calificaciones.py) a la base — sin cadencia automática en el scheduler: se corre manualmente
-    cada vez que se revisa/actualiza esa tabla, ya que las calificaciones cambian con muy poca
-    frecuencia (a diferencia de cauciones/cotizaciones, que sí son diarias)."""
+    """Loads the curated credit ratings."""
     return importar_calificaciones(db)
 
 
 @router.get("/cierre")
 def fecha_de_cierre(db: Session = Depends(get_db_financiera)) -> dict[str, date | None]:
-    """Fecha de la última rueda con cotizaciones cargadas: el "al cierre del…" que muestra el Dashboard."""
+    """Date of the latest session with quotes."""
     return {"fecha": db.query(func.max(Cotizacion.fecha)).scalar()}
 
 
 @router.get("/indicadores", response_model=list[IndicadorMercado])
 def indicadores_mercado(db: Session = Depends(get_db_financiera)):
-    """Indicadores del Dashboard. Inflación mensual e inflación esperada (REM) siguen en vivo
-    (cadencia mensual en la fuente, con caché en memoria de una hora). Dólar CCL/MEP y Riesgo País se leen
-    de la cache que mantiene al día el job de las 18:05 (ver financial_utils.py) en vez de
-    pegarle a ArgentinaDatos en cada carga del Dashboard. RNF-09: ante la falla de una fuente en
-    vivo (o una cache todavía sin fila) se muestra "—" en vez de un valor inventado."""
+    """Dashboard market indicators."""
 
-    # "—" en vez de un número fijo: un valor de referencia hardcodeado (ej. "21,8%") queda cada
-    # vez más viejo y podría mostrarse como si fuera el dato real. Este fallback solo se ve si
-    # la fuente en vivo falla (inflación/REM) o la cache todavía no tiene fila (Dólar/Riesgo
-    # País) — mejor mostrar explícitamente "sin dato" que un número que parece actual y no lo es.
     indicadores = [
         IndicadorMercado(label="Inflación esperada 12 meses", valor="—", variacion="Sin datos", tendencia="neutral"),
         IndicadorMercado(label="Inflación mensual", valor="—", variacion="Sin datos", tendencia="neutral"),
@@ -195,7 +164,7 @@ def indicadores_mercado(db: Session = Depends(get_db_financiera)):
                 ind.enVivo = True
                 ind.detalle = inflacion["detalle"]
     except requests.RequestException:
-        pass  # RNF-09: se conserva el valor de referencia
+        pass
 
     try:
         rem = _rem_inflacion_esperada()
@@ -207,7 +176,7 @@ def indicadores_mercado(db: Session = Depends(get_db_financiera)):
                 ind.enVivo = True
                 ind.detalle = rem["detalle"]
     except requests.RequestException:
-        pass  # RNF-09: se conserva el valor de referencia
+        pass
 
     for ind in indicadores:
         if ind.label in ("Dólar CCL", "Dólar MEP", "Riesgo País"):

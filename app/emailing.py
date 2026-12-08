@@ -1,7 +1,4 @@
-"""Envío de mails por SMTP (ver SMTP_* en config.py). Nunca levanta: un mail que no sale no puede tumbar el registro ni la
-recuperación de contraseña; se registra el error y el usuario puede pedir el código de nuevo.
-
-Sin SMTP_HOST, SMTP_USER y SMTP_PASSWORD (desarrollo) no se envía nada: el mail completo, con su código, se escribe en el log del backend."""
+"""SMTP email sending; never raises."""
 
 import logging
 import smtplib
@@ -18,7 +15,7 @@ TIMEOUT_SEGUNDOS = 15
 
 
 def construir_mensaje(destinatario: str, asunto: str, html: str, texto: str) -> EmailMessage:
-    """Mensaje multipart: texto plano + HTML con el logo incrustado (cid)."""
+    """Builds a multipart message with the embedded logo."""
     msg = EmailMessage()
     msg["Subject"] = asunto
     msg["From"] = formataddr((EMAIL_REMITENTE_NOMBRE, EMAIL_REMITENTE or "no-reply@rentafy.local"))
@@ -31,10 +28,8 @@ def construir_mensaje(destinatario: str, asunto: str, html: str, texto: str) -> 
 
 
 def enviar(destinatario: str, asunto: str, html: str, texto: str) -> bool:
-    """True si el servidor SMTP aceptó el mail. En modo desarrollo (sin SMTP_HOST) devuelve False y deja el mail en el log."""
+    """Sends an email; returns whether the server accepted it."""
     if not (SMTP_HOST and SMTP_USER and SMTP_PASSWORD):
-        # Faltan datos del servidor de correo (lo normal en desarrollo, o mientras falta cargar la contraseña): no se
-        # intenta enviar; el mail y su código quedan en el log para poder probar igual.
         logger.warning("[MAIL SIN ENVIAR — no hay SMTP configurado] Para: %s | Asunto: %s\n%s", destinatario, asunto, texto)
         return False
     try:

@@ -1,4 +1,4 @@
-"""Tests del ajuste del Score por horizonte (afinidad perfil-tipo y calce de plazo, scoring.py) y de la lectura para el perfil (lectura_perfil.py)."""
+"""Tests of the horizon adjustment."""
 
 from datetime import date, timedelta
 from types import SimpleNamespace
@@ -28,7 +28,7 @@ def test_conservador_corto_prefiere_lecap_a_on_de_largo_plazo():
     s_on = compute_score(**FACTORES, perfil="conservador", plazo="corto", ajuste=on)
     assert s_lecap > 60 > s_on
     base_on = score_base(**FACTORES, perfil="conservador", plazo="corto")
-    assert s_on >= round(base_on * scoring.FRACCION_PISO)  # nunca cae a 0-1 por el ajuste
+    assert s_on >= round(base_on * scoring.FRACCION_PISO)
 
 
 def test_agresivo_largo_no_castiga_vencer_despues_y_premia_bono_usd():
@@ -39,17 +39,17 @@ def test_agresivo_largo_no_castiga_vencer_despues_y_premia_bono_usd():
 
 def test_largo_descuenta_lo_que_vence_en_menos_de_un_anio_y_apaga_la_afinidad():
     aj = ajuste_horizonte("LECAP", 0.1, "conservador", "largo")
-    assert aj.afinidad == 0 and aj.descalce > 9  # LECAP no tiene afinidad en largo y vence en semanas
+    assert aj.afinidad == 0 and aj.descalce > 9
     aj = ajuste_horizonte("BONCER", 0.1, "conservador", "largo")
-    assert 0 < aj.afinidad < 10 / 5  # BONCER con 0,1 años: la afinidad positiva se apaga gradualmente
+    assert 0 < aj.afinidad < 10 / 5
 
 
 def test_el_ajuste_tiene_tope_y_piso():
     mal = AjusteHorizonte(clase="ON", anios=14.0, afinidad=-8.0, descalce=20.0)
-    assert aplicar_ajuste(60.0, mal) == 35.0  # no resta más de MAX_RESTA_AJUSTE
-    assert aplicar_ajuste(40.0, mal) == 20.0  # no baja de la mitad del Score base (piso proporcional)
+    assert aplicar_ajuste(60.0, mal) == 35.0
+    assert aplicar_ajuste(40.0, mal) == 20.0
     assert aplicar_ajuste(30.0, mal) == 15.0
-    assert aplicar_ajuste(30.0, mal) != aplicar_ajuste(34.0, mal)  # el piso no empata activos distintos
+    assert aplicar_ajuste(30.0, mal) != aplicar_ajuste(34.0, mal)
     bien = AjusteHorizonte(clase="LECAP", anios=0.3, afinidad=8.0, descalce=0.0)
     assert aplicar_ajuste(95.0, bien) == 100.0
 
@@ -71,9 +71,9 @@ def test_el_corto_es_mas_restrictivo_que_el_largo_con_un_bono_de_diez_anios():
 
 
 def test_la_banda_del_horizonte_no_castiga_y_el_agresivo_sufre_menos_que_el_conservador():
-    assert ajuste_horizonte("ON", 1.0, "conservador", "corto").descalce == 0  # vence dentro de la banda del corto (hasta 1 año)
-    assert ajuste_horizonte("ON", 2.0, "conservador", "mediano").descalce == 0  # banda del mediano: 1 a 3 años
-    assert ajuste_horizonte("ON", 0.2, "conservador", "corto").descalce == 0  # vencer antes no castiga a un horizonte corto
+    assert ajuste_horizonte("ON", 1.0, "conservador", "corto").descalce == 0
+    assert ajuste_horizonte("ON", 2.0, "conservador", "mediano").descalce == 0
+    assert ajuste_horizonte("ON", 0.2, "conservador", "corto").descalce == 0
     cons = ajuste_horizonte("Bono USD", 6.0, "conservador", "corto").descalce
     agre = ajuste_horizonte("Bono USD", 6.0, "agresivo", "corto").descalce
     assert agre == cons * 0.5 and cons > 0
@@ -87,7 +87,7 @@ def test_la_afinidad_negativa_se_atenua_si_vence_pronto():
 
 def test_veredicto_y_lectura_coherentes_con_el_score():
     assert veredicto_de(85, 4) == "recomendable"
-    assert veredicto_de(85, -10) == "con_reservas"  # buen activo con mala afinidad: reservas, no "no recomendable"
+    assert veredicto_de(85, -10) == "con_reservas"
     assert veredicto_de(30, -5) == "no_recomendable"
     assert veredicto_de(50, -20) == "no_recomendable"
     base = score_base(**FACTORES, perfil="conservador", plazo="corto")
@@ -107,15 +107,12 @@ def test_lectura_cambia_con_el_perfil_para_el_mismo_activo():
     assert lec.razones != otro.razones and lec.ajuste > 0 > otro.ajuste
 
 
-# --- retorno esperado, restricciones operativas, placeholder y punto único de entrada ---
-
-
 def test_retorno_esperado_hasta_el_horizonte_con_riesgo_de_tasa():
     from app.lectura_perfil import armar_retorno_esperado
 
     r = armar_retorno_esperado(tir=10.0, tir_nominal_estimada=None, subtipo="Bono USD", duration=4.0, anios=8.0, moneda="USD", plazo="mediano")
     assert r is not None and not r.hastaVencimiento and r.horizonteMeses == 24
-    assert abs(r.retornoPct - 21.0) < 0.01  # 1,10^2 - 1
+    assert abs(r.retornoPct - 21.0) < 0.01
     assert r.caidaPorPuntoDeTasa == 4.0 and "no una predicción" in r.texto and "en dólares" in r.texto
 
 
@@ -133,7 +130,7 @@ def test_retorno_esperado_boncer_usa_la_tir_nominal_estimada_y_sin_tir_no_hay():
     r = armar_retorno_esperado(tir=5.0, tir_nominal_estimada=35.0, subtipo="BONCER", duration=1.0, anios=3.0, moneda="ARS", plazo="corto")
     assert r is not None and r.tirAnual == 35.0
     assert armar_retorno_esperado(None, None, None, None, 3.0, "ARS", "corto") is None
-    assert armar_retorno_esperado(10.0, None, None, 1.0, 0.01, "ARS", "corto") is None  # vence en días
+    assert armar_retorno_esperado(10.0, None, None, 1.0, 0.01, "ARS", "corto") is None
 
 
 def test_una_restriccion_operativa_baja_recomendable_a_con_reservas_sin_tocar_el_score():
@@ -174,9 +171,6 @@ def test_el_score_aleatorio_de_reserva_no_se_muestra_salvo_que_se_pida():
         config.MOSTRAR_SCORE_PLACEHOLDER = previo
 
 
-# --- atenuación por calidad y cobertura de reglas ---
-
-
 def test_el_castigo_a_on_y_bonos_usd_se_atenua_con_riesgo_alto_y_no_toca_el_premio():
     from app.scoring import atenuacion_por_calidad
 
@@ -185,11 +179,11 @@ def test_el_castigo_a_on_y_bonos_usd_se_atenua_con_riesgo_alto_y_no_toca_el_prem
     media = ajuste_horizonte("ON", 5.0, "conservador", "corto", riesgo=57.5).afinidad
     buena = ajuste_horizonte("ON", 5.0, "conservador", "corto", riesgo=90.0).afinidad
     assert sin == sucia == -4 and abs(buena - (-4 * scoring.FACTOR_MINIMO_CALIDAD)) < 1e-9
-    assert buena > media > sucia  # menos castigo cuanto menos riesgo
+    assert buena > media > sucia
     assert abs(atenuacion_por_calidad("ON", 57.5) - (1 - 0.75 * 0.5)) < 1e-9
     assert atenuacion_por_calidad("LECAP", 90.0) == 1.0 and atenuacion_por_calidad("ON", None) == 1.0
-    assert ajuste_horizonte("LECAP", 0.5, "conservador", "corto", riesgo=95.0).afinidad == 10 * 1.0  # el premio no se modula
-    assert ajuste_horizonte("Bono USD", 12.0, "agresivo", "largo", riesgo=90.0).afinidad == 4  # tampoco el premio del agresivo
+    assert ajuste_horizonte("LECAP", 0.5, "conservador", "corto", riesgo=95.0).afinidad == 10 * 1.0
+    assert ajuste_horizonte("Bono USD", 12.0, "agresivo", "largo", riesgo=90.0).afinidad == 4
     assert ajuste_horizonte("ON", 5.0, "conservador", "corto", riesgo=90.0).atenuacion_calidad < 1.0
 
 
@@ -205,18 +199,15 @@ def test_toda_clase_tiene_regla_o_esta_declarada_sin_inclinacion_a_proposito():
 
 
 def test_las_reglas_nuevas_por_perfil():
-    # Bono ARS: el conservador lo evita, el agresivo de largo plazo lo busca
     assert ajuste_horizonte("Bono ARS", 3.0, "conservador", "corto").afinidad < 0 < ajuste_horizonte("Bono ARS", 3.0, "agresivo", "largo").afinidad
-    # el agresivo de corto plazo experimenta con tipo de cambio; el conservador no lo busca
     assert ajuste_horizonte("Dólar Linked", 1.0, "agresivo", "corto").afinidad > 0 > ajuste_horizonte("Dólar Linked", 1.0, "conservador", "corto").afinidad
-    # el moderado toma tasa variable como cobertura de corto plazo, y en mediano y largo no se inclina por ningún tipo ni moneda
     assert ajuste_horizonte("TAMAR", 2.0, "moderado", "corto").afinidad > 0 and ajuste_horizonte("DUAL", 2.0, "moderado", "corto").afinidad > 0
     assert all(ajuste_horizonte(c, 3.0, "moderado", "mediano").afinidad == 0 for c in scoring.CLASES)
 
 
 def test_la_lectura_avisa_que_el_bajo_riesgo_atenua_el_descuento():
     base = score_base(**FACTORES, perfil="conservador", plazo="corto")
-    atenuado = armar_lectura(base, ajuste_horizonte("ON", 2.0, "conservador", "corto", riesgo=60.0), FACTORES, "conservador", "corto")  # castigo ≈ −2,3: todavía se explica
+    atenuado = armar_lectura(base, ajuste_horizonte("ON", 2.0, "conservador", "corto", riesgo=60.0), FACTORES, "conservador", "corto")
     parejo = armar_lectura(base, ajuste_horizonte("ON", 2.0, "conservador", "corto", riesgo=10.0), FACTORES, "conservador", "corto")
     assert any("atenúa ese descuento" in r for r in atenuado.razones) and not any("atenúa ese descuento" in r for r in parejo.razones)
     ars = armar_lectura(base, ajuste_horizonte("Bono ARS", 3.0, "conservador", "corto"), FACTORES, "conservador", "corto")
@@ -228,7 +219,6 @@ def test_en_mediano_y_largo_no_hay_castigo_por_tipo_ni_moneda_para_conservador_y
         for clase in scoring.CLASES:
             for anios in (0.3, 2.0, 8.0):
                 assert ajuste_horizonte(clase, anios, perfil, plazo, riesgo=20.0).afinidad >= 0, (perfil, plazo, clase)
-    # el conservador de corto plazo sí mantiene el castigo a lo que no es letra ni inflación
     assert ajuste_horizonte("ON", 2.0, "conservador", "corto", riesgo=20.0).afinidad < 0
     assert ajuste_horizonte("Bono USD", 2.0, "conservador", "corto", riesgo=20.0).afinidad < 0
 
@@ -238,9 +228,9 @@ def test_en_largo_plazo_hay_un_premio_leve_a_dolares_en_los_tres_perfiles_sin_ca
     for perfil in ("conservador", "moderado", "agresivo"):
         for clase in ("Bono USD", "ON"):
             a = ajuste_horizonte(clase, 6.0, perfil, "largo", riesgo=50.0).afinidad
-            assert 0 < a <= 4, (perfil, clase, a)  # leve: nunca más de 4 puntos
+            assert 0 < a <= 4, (perfil, clase, a)
         for clase in pesos:
-            assert ajuste_horizonte(clase, 6.0, perfil, "largo").afinidad >= 0, (perfil, clase)  # los pesos no se rechazan
+            assert ajuste_horizonte(clase, 6.0, perfil, "largo").afinidad >= 0, (perfil, clase)
 
 
 def test_el_moderado_de_mediano_y_largo_premia_las_on_y_bonos_usd_de_gran_calidad_y_lo_apaga_si_vence_pronto():
@@ -251,10 +241,8 @@ def test_el_moderado_de_mediano_y_largo_premia_las_on_y_bonos_usd_de_gran_calida
         medio = ajuste_horizonte("ON", 2.0, "moderado", plazo, riesgo=65.0).afinidad
         bajo = ajuste_horizonte("ON", 2.0, "moderado", plazo, riesgo=40.0).afinidad
         base = ajuste_horizonte("BONCER", 2.0, "moderado", plazo, riesgo=85.0).afinidad
-        assert alto > medio > bajo and alto - bajo == 10.0 and base == 0.0  # máximo con Riesgo >= 80, nada con <= 50, y solo ON/Bono USD
-        # vence en menos de 1 año: ya es corto plazo, el premio se apaga en proporción
+        assert alto > medio > bajo and alto - bajo == 10.0 and base == 0.0
         assert ajuste_horizonte("ON", 0.5, "moderado", plazo, riesgo=85.0).afinidad - ajuste_horizonte("ON", 0.5, "moderado", plazo, riesgo=40.0).afinidad == 5.0
-    # no alcanza a los otros perfiles ni al corto plazo
     assert ajuste_horizonte("ON", 2.0, "conservador", "mediano", riesgo=90.0).afinidad == 0.0
     assert ajuste_horizonte("ON", 2.0, "agresivo", "mediano", riesgo=90.0).afinidad == 1.0
     assert ajuste_horizonte("ON", 2.0, "moderado", "corto", riesgo=90.0).afinidad == 0.0

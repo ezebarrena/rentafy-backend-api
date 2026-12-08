@@ -1,8 +1,4 @@
-"""RF-30 a RF-36: ranking general y por categoría, adaptado al perfil inversor.
-
-RF-31 exige no comparar en un mismo ranking instrumentos en pesos y dólares: el parámetro
-`moneda` es obligatorio en la práctica (el frontend siempre lo envía, ver InstrumentFilterBar).
-"""
+"""General and category rankings by investor profile."""
 
 from typing import Optional
 
@@ -57,12 +53,7 @@ def ranking(
 
 @router.get("/score-rentafy/pesos", response_model=ScoreRentafyPesosOut)
 def pesos_por_perfil(es_admin: bool = Depends(solicitante_es_admin), db: Session = Depends(get_db_financiera)):
-    """Modelo de scoring activo (para el pie de página global, ver DataSourceNote.tsx: "Modelo vX · actualizado
-    el...") y, SOLO para un admin con sesión, los pesos vigentes por perfil (los usa la página de admin
-    "Ponderación Score"). Para cualquier otro visitante `pesos` viene vacío: la ponderación del Score es la
-    fórmula propia de Rentafy y no se publica (antes este endpoint la devolvía a cualquiera, sin login).
-
-    Los pesos salen de pesos_vigentes(), la misma fuente que compute_score()."""
+    """Active scoring model information."""
     modelo_activo = db.query(Modelo).filter(Modelo.activo == True).first()  # noqa: E712
     modelo_id = modelo_activo.id if modelo_activo else "v1.4.0"
     publicado_en = modelo_activo.publicado_en if modelo_activo else None

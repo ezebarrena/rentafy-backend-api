@@ -1,5 +1,4 @@
-"""RF-13 a RF-29: listado, cobertura de categorías, búsqueda, filtrado, ordenamiento y
-detalle de instrumentos. Espeja rentafy-frontend/src/data/filters.ts y sort.ts."""
+"""Instrument listing, search, filtering, sorting and detail endpoints."""
 
 import math
 import re
@@ -40,34 +39,16 @@ from .mercado import _inflacion_mensual
 from ..serializers import tickers_nuevos, to_detail, to_list_item, ultimas_cotizaciones, ultimos_scoring
 
 DIAS_SCORING_HISTORICO = 20
-# Tope de lo que puede pedir el gráfico del Score (rangos 1S a Todo): alcanza para más de un año de ruedas.
 DIAS_SCORING_HISTORICO_MAX = 500
 CONSISTENCIA_DIAS = 10
 CONSISTENCIA_MINIMO_DIAS = 5
 CONSISTENCIA_TOP_N = 10
-# R² mínimo para que una pendiente positiva cuente como tendencia real en "Scores en alza" (ver
-# instrumentos_en_alza) — 0.7 excluye el caso real detectado (RC2CC, R²≈0.62, puro zigzag) sin
-# ser tan exigente como para pedir una recta casi perfecta.
 UMBRAL_R2_EN_ALZA = 0.7
-# "Scores más consistentes": se ordena por el Score promedio de la ventana (los más altos arriba) y se
-# descartan los que tuvieron una caída/salto brusco entre dos ruedas (más de este tanto en puntos).
 CONSISTENCIA_SALTO_MAXIMO = 10
-# "Scores en alza": pendiente mínima (puntos de Score por rueda) para contar como "viene a la suba"; por debajo es ruido.
 PENDIENTE_MINIMA_EN_ALZA = 0.5
 CURVA_MINIMO_PUNTOS = 3
-# Candidatos a excluir: instrumentos a menos de ~55 días del vencimiento, donde la TIR
-# anualizada amplifica cualquier ruido de precio. No se excluyen todos los que caen acá — ver
-# CURVA_RESIDUO_MINIMO — porque no todo tramo corto es ruidoso: las LECAP más cortas del
-# catálogo, por ejemplo, siguen la tendencia del resto sin desviarse.
 CURVA_DURATION_MINIMA = 0.15
-# De los candidatos por duration, solo se excluyen los que además se desvían más de esto (en
-# puntos porcentuales de TIR) del ajuste hecho con todos los puntos del grupo — ej. X30S6
-# (BONCER a 29 días) rinde 13,05% contra una curva que predice ~8,9% ahí: un desvío real, no
-# ruido de tramo corto nomás. Con esto se distingue ese caso de una LECAP corta que sí sigue la
-# tendencia (desvío chico) y no debería perderse del ajuste.
 CURVA_RESIDUO_MINIMO = 1.5
-# Bonos que se sacan siempre del ajuste de la curva (quedan listados como "excluidos" debajo del gráfico): GD46 vence en 2046 y, con ~19 años de duration, estira el eje y aplasta al resto del grupo.
-# Se nombran sin el sufijo de la plaza (C = cable, D = MEP): GD46, GD46C y GD46D son el mismo bono.
 CURVA_BONOS_EXCLUIDOS = {"GD46"}
 
 
@@ -80,17 +61,15 @@ _CURVA_LABELS = {
     "BONCAP": "BONCAP",
 }
 
-# Orden fijo de las pestañas/pills en el frontend (no alfabético): los grupos más consultados
-# primero. Cualquier grupo no listado acá cae al final, ordenado alfabéticamente entre sí.
 _CURVA_ORDEN = ["Bonos USD", "BONCER", "Obligaciones Negociables", "Letras", "LECAP", "BONCAP"]
 
 
 def _curva_label(tipo: str, subtipo: Optional[str], moneda: str) -> str:
     if tipo == "BONO":
         if subtipo == "BONCER":
-            return "BONCER"  # se muestra solo como BONCER, no "Bonos BONCER"
+            return "BONCER"
         if subtipo and subtipo.startswith("Bono "):
-            return f"Bonos {subtipo[len('Bono '):]}"  # "Bono USD" -> "Bonos USD"
+            return f"Bonos {subtipo[len('Bono '):]}"
         if subtipo:
             return f"Bonos {subtipo}"
         return f"Bonos {moneda}"
@@ -108,7 +87,7 @@ _ALIAS_BOPREAL = re.compile(r"^BPO([A-D]\d)([CD])?$", re.IGNORECASE)
 
 
 def _alias_de_busqueda(q: str) -> str:
-    """Otras plataformas escriben los Bopreales como BPOA7, BPOB8… y acá son BPA7, BPB8…: buscar «BPOA7» encuentra BPA7C y BPA7D."""
+    """Maps other platforms' Bopreal tickers to ours."""
     m = _ALIAS_BOPREAL.match(q.strip())
     return f"BP{m.group(1)}{m.group(2) or ''}".upper() if m else q
 
@@ -122,16 +101,12 @@ SortKey = Literal[
 _RIESGO_ORDEN = {"Bajo": 0, "Medio": 1, "Alto": 2}
 _LIQUIDEZ_ORDEN = {"Baja": 0, "Media": 1, "Alta": 2}
 
-# Mismos cortes que PlazoInversion (ver scoring.py: "corto ≤1 año, mediano 1-3 años, largo >3
-# años"), pero para el PROPIO vencimiento del instrumento (filtro de "Más filtros"), no para el
-# horizonte de inversión del usuario — son dos conceptos distintos que hoy comparten los mismos
-# cortes de año, por eso el parámetro se llama distinto (`plazo_vencimiento`, no `plazo`).
 _DIAS_CORTO_MAXIMO = 365
 _DIAS_MEDIANO_MAXIMO = 365 * 3
 
 
 def _lista(valor: str) -> list[str]:
-    """Un filtro puede traer varios valores separados por coma (ej. tipo=LECAP,BONCAP): los enlaces de los menús agrupan tipos que van juntos."""
+    """Splits a comma-separated filter value."""
     return [v.strip() for v in valor.split(",") if v.strip()]
 
 
@@ -167,9 +142,6 @@ def listar_instrumentos(
     emisor: Optional[str] = None,
     tir_min: Optional[float] = None,
     tir_max: Optional[float] = None,
-    # Filtro por calificación (ver scoreLabel/SCORE_RANGO_POR_CALIFICACION en el frontend,
-    # data/scoring.ts): el frontend manda el rango exacto del tramo elegido (ej. Muy bueno =
-    # 75-89.99), no un piso "de acá para arriba" — mismos tramos que ScoreBadge en toda la app.
     score_min: Optional[float] = None,
     score_max: Optional[float] = None,
     q: Optional[str] = Query(None, description="Búsqueda por ticker o nombre (RF-16)"),
@@ -178,18 +150,6 @@ def listar_instrumentos(
     page: int = Query(1, ge=1),
     page_size: int = Query(15, ge=1, le=100),
 ):
-    # activo=False: la fuente dejó de reportar el instrumento varias corridas seguidas (bono
-    # vencido, delisted, etc. — ver ingest.py:_marcar_ausentes_como_inactivos). Se excluye de
-    # los listados para no seguir mostrando un precio cada vez más viejo; el detalle
-    # (GET /instrumentos/{ticker}) lo sigue sirviendo igual, por si alguien lo tiene en watchlist.
-    #
-    # Todo lo que se puede resolver con una columna de Instrumento se filtra acá, en SQL, en
-    # vez de traer el catálogo entero y filtrarlo con list comprehensions en Python — con
-    # filtros activos (la mayoría de los usos reales) esto reduce bastante cuántas filas
-    # siquiera llegan a Python. "riesgo" NO entra acá a propósito (ver más abajo, junto a
-    # tir_min/score_min): ya no es una columna estática de Instrumento, se deriva del Scoring
-    # de hoy (ver serializers.py:_riesgo_bucket) — recién se conoce después de resolver el
-    # batch de Scoring, no antes.
     query = db.query(Instrumento).filter(Instrumento.activo.is_(True))
     if tipo and tipo != "TODOS":
         query = query.filter(Instrumento.tipo.in_(_lista(tipo)))
@@ -222,11 +182,6 @@ def listar_instrumentos(
         query = query.filter(Instrumento.ticker.ilike(patron) | Instrumento.nombre.ilike(patron))
     instrumentos = query.all()
 
-    # Score y TIR no son columnas de Instrumento (se calculan a partir de Scoring/Cotizacion,
-    # con la ponderación por perfil recién aplicada acá), así que ordenar/filtrar por ellos
-    # sigue siendo un paso en Python — pero ya sobre el subconjunto filtrado arriba, no sobre
-    # todo el catálogo activo. La cotización y el scoring más recientes de cada ticker se
-    # traen en dos queries batcheadas (no una por instrumento, ver serializers.py).
     tickers = [i.ticker for i in instrumentos]
     cotizaciones = ultimas_cotizaciones(db, tickers)
     scorings = ultimos_scoring(db, tickers)
@@ -291,8 +246,7 @@ def emisores_disponibles(
     subtipo: Optional[str] = None,
     moneda: Optional[Literal["ARS", "USD"]] = None,
 ):
-    """Lista de emisores distintos del catálogo, para el filtro avanzado (RF-17). Con `tipo`, `subtipo` y/o `moneda` solo los de ese universo: no se ofrece un
-    emisor que daría una lista vacía con los otros filtros elegidos."""
+    """Distinct issuers for the current filters."""
     consulta = db.query(Instrumento.emisor).filter(Instrumento.activo.is_(True))
     if tipo:
         consulta = consulta.filter(Instrumento.tipo.in_(_lista(tipo)))
@@ -306,10 +260,7 @@ def emisores_disponibles(
 
 @router.get("/subtipos", response_model=list[str])
 def subtipos_disponibles(db: Session = Depends(get_db_financiera), tipo: Optional[str] = None):
-    """Subtipos distintos del catálogo (ej. BONCER, TAMAR, DUAL, Dólar Linked, Bono ARS/USD
-    dentro de tipo=BONO — ver ingest.py:_TIPO_MAP), para el filtro avanzado de "Más filtros"
-    cuando ya se eligió un tipo. Solo BONO tiene subtipos hoy, pero no se hardcodea ese
-    supuesto acá — se filtra por lo que realmente haya en el catálogo."""
+    """Distinct subtypes in the catalog."""
     query = db.query(Instrumento.subtipo).filter(Instrumento.activo.is_(True), Instrumento.subtipo.isnot(None))
     if tipo and tipo != "TODOS":
         query = query.filter(Instrumento.tipo.in_(_lista(tipo)))
@@ -319,7 +270,7 @@ def subtipos_disponibles(db: Session = Depends(get_db_financiera), tipo: Optiona
 
 @router.get("/opciones", response_model=list[InstrumentoOpcion])
 def opciones_instrumentos(db: Session = Depends(get_db_financiera)):
-    """Catálogo completo sin paginar, para selectores (Comparador, Calculadora)."""
+    """Unpaginated catalog for selectors."""
     instrumentos = (
         db.query(Instrumento).filter(Instrumento.activo.is_(True)).order_by(Instrumento.ticker).all()
     )
@@ -335,11 +286,7 @@ def opciones_instrumentos(db: Session = Depends(get_db_financiera)):
 def _construir_curvas(
     instrumentos: list[Instrumento], cotizaciones: dict[str, Cotizacion]
 ) -> dict[tuple[str, Optional[str], str], CurvaRendimiento]:
-    """Agrupa por (tipo, subtipo, moneda) — mismo agrupamiento que usan los factores del
-    Servicio de IA — y ajusta una curva por grupo con {CURVA_MINIMO_PUNTOS}+ instrumentos con
-    TIR y duration/plazo residual calculables (ej. DUAL/TAMAR/Dólar Linked no tienen TIR hoy —
-    ver limitación conocida de estimación de margen, quedan afuera). Compartida por /curvas
-    (todos los grupos) y /{ticker}/curva (uno solo) para no repetir el ajuste de dos pasadas."""
+    """Groups instruments by type, subtype and currency and fits each curve."""
     grupos: dict[tuple[str, Optional[str], str], list[PuntoCurva]] = defaultdict(list)
     for inst in instrumentos:
         cot = cotizaciones.get(inst.ticker)
@@ -349,14 +296,6 @@ def _construir_curvas(
         if duration is None:
             continue
         duration_redondeada = round(duration, 2)
-        # ln(duration) no está definido en 0 — un instrumento a 1-2 días del vencimiento tiene
-        # duration real pequeña pero positiva (ej. 0.003 años) que este redondeo a 2 decimales
-        # colapsa a 0.0 exacto (caso real detectado: X30S6, vence en 2 días). Sin este chequeo,
-        # ese punto rompía el ajuste de TODO el grupo (y por lo tanto /curvas entero, para
-        # cualquier tipo) con un ValueError de math.log — se excluye acá, antes de que llegue a
-        # ajustar_curva, en vez de solo en el filtro de "candidato a excluir" de más abajo (ese
-        # filtro corre DESPUÉS del primer ajuste con todos los puntos, ya tarde para evitar el
-        # crash).
         if duration_redondeada <= 0:
             continue
         clave = (inst.tipo, inst.subtipo, inst.moneda)
@@ -369,8 +308,6 @@ def _construir_curvas(
         tipo, subtipo, moneda = clave
         if len(todos) < CURVA_MINIMO_PUNTOS:
             continue
-        # Primera pasada con todos los puntos del grupo, para tener una curva de referencia
-        # contra la cual medir el desvío de los candidatos a excluir (duration corta).
         ajuste_previo = ajustar_curva([(p.duration, p.tir) for p in todos])
         if ajuste_previo is None:
             continue
@@ -387,7 +324,6 @@ def _construir_curvas(
 
         if len(puntos) < CURVA_MINIMO_PUNTOS:
             continue
-        # Si no hubo exclusiones, este ajuste final coincide exactamente con el previo.
         ajuste = ajustar_curva([(p.duration, p.tir) for p in puntos])
         if ajuste is None:
             continue
@@ -404,16 +340,13 @@ def _construir_curvas(
 
 
 def _curva_cauciones(db: Session) -> Optional[CurvaRendimiento]:
-    """Curva TNA vs plazo de cauciones — todos los tenores en la última fecha disponible.
-    Plazo en days se convierte a años para compatibility con CurvaRendimiento (que usa
-    duration). No hay ajuste OLS: solo 6 puntos, no es robusto."""
+    """Repo rate vs. term curve on the latest date."""
     ultima_fecha = db.query(func.max(Caucion.fecha)).scalar()
     if ultima_fecha is None:
         return None
     cauciones = db.query(Caucion).filter(Caucion.fecha == ultima_fecha).order_by(Caucion.plazo_dias).all()
     if not cauciones:
         return None
-    # Convertir a PuntoCurva (duration en años, ticker sintético).
     puntos = [
         PuntoCurva(
             ticker=f"CAUC{c.plazo_dias}D",
@@ -423,8 +356,6 @@ def _curva_cauciones(db: Session) -> Optional[CurvaRendimiento]:
         )
         for c in cauciones
     ]
-    # Sin ajuste OLS para cauciones (6 puntos, muy pocos para un fit robusto) — devolver
-    # a=0, b=0, r2=0 para indicar "sin modelo" al frontend.
     return CurvaRendimiento(
         tipo='CAUCION',
         subtipo=None,
@@ -440,15 +371,10 @@ def _curva_cauciones(db: Session) -> Optional[CurvaRendimiento]:
 
 @router.get("/curvas", response_model=list[CurvaRendimiento])
 def curvas_rendimiento(db: Session = Depends(get_db_financiera)):
-    """Curva de rendimiento (TIR contra duration) de los grupos de pares con datos
-    suficientes — para la pestaña "Rendimientos". Incluye las cauciones (TNA vs plazo)
-    si hay datos disponibles. El detalle de un instrumento puntual no usa este endpoint
-    (ver /{ticker}/curva): no necesita los otros grupos."""
-    # Sin los ya vencidos: el backend los mantiene activo=True un mes de gracia (para quien los tenga en favoritos), pero un bono vencido no es parte de la curva de hoy.
+    """Yield curves of peer groups with enough data."""
     instrumentos = db.query(Instrumento).filter(Instrumento.activo.is_(True), Instrumento.vencimiento >= date.today()).all()
     cotizaciones = ultimas_cotizaciones(db, [i.ticker for i in instrumentos])
     resultado = list(_construir_curvas(instrumentos, cotizaciones).values())
-    # LECAP y BONCAP son ambas letras a tasa fija en pesos y cada una tiene pocos instrumentos: además de sus curvas, una curva "Letras" con todas juntas.
     curvas_letras = [c for c in resultado if c.tipo in ("LECAP", "BONCAP")]
     if len(curvas_letras) == 2:
         puntos = sorted((p for c in curvas_letras for p in c.puntos), key=lambda p: p.duration)
@@ -459,7 +385,6 @@ def curvas_rendimiento(db: Session = Depends(get_db_financiera)):
                 tipo="LECAP", subtipo=None, moneda="ARS", label="Letras", puntos=puntos, a=a, b=b, r2=r2,
                 excluidos=sorted((p for c in curvas_letras for p in c.excluidos), key=lambda p: p.duration),
             ))
-    # Agregar curva de cauciones al final si existe.
     curva_cauciones = _curva_cauciones(db)
     if curva_cauciones:
         resultado.append(curva_cauciones)
@@ -467,11 +392,7 @@ def curvas_rendimiento(db: Session = Depends(get_db_financiera)):
     return resultado
 
 
-# "Curva única" (en pesos o en dólares): los instrumentos de una moneda, de todos los tipos, en un solo gráfico. Cada uno entra con la TIR que
-# publica la fuente y la unidad de esa TIR (ver PuntoCurvaUnica); el escenario de la curva en pesos (inflación, depreciación) lo aplica el front.
-CURVA_UNICA_PLAZO_MIN_DIAS = 10  # más cerca del vencimiento la TIR anualizada es puro ruido
-# Plazo máximo: prácticamente sin tope (el más largo del catálogo ronda los 20 años). Qué tramo se ve lo elige el usuario con el filtro de
-# plazo del front (por defecto 5 años en pesos y 10 en dólares, para que un bono larguísimo no estire el eje y aplaste al resto).
+CURVA_UNICA_PLAZO_MIN_DIAS = 10
 CURVA_UNICA_PLAZO_MAX_DIAS = {"ARS": 30 * 365, "USD": 30 * 365}
 _FAMILIA_CURVA_UNICA: dict[tuple[str, Optional[str], str], tuple[str, str]] = {
     ("LECAP", None, "ARS"): ("fija", "nominal"),
@@ -517,7 +438,7 @@ def _puntos_curva_unica(
 
 
 def _referencias_curva_unica(db: Session) -> list[ReferenciaCurvaUnica]:
-    """Tasa de referencia en pesos para ubicar la curva: el plazo fijo a 30 días (TNA). Las cauciones no van en esta curva."""
+    """Term deposit rate used as peso reference."""
     refs: list[ReferenciaCurvaUnica] = []
     pf = referencias.cargar(db, "tasa_pf", date.today() - timedelta(days=15))
     if pf:
@@ -530,8 +451,7 @@ _ipc_cache: dict = {"hasta": 0.0, "dato": None}
 
 
 def _ultima_inflacion_mensual() -> Optional[dict]:
-    """Último IPC mensual publicado (el mismo dato del Dashboard), con un caché de una hora: el dato cambia una vez por mes y no vale una
-    llamada externa por cada visita a la pestaña. Si la fuente falla devuelve lo último que se tuvo, o None."""
+    """Latest monthly CPI, cached."""
     ahora = time.monotonic()
     if ahora >= _ipc_cache["hasta"]:
         try:
@@ -544,13 +464,11 @@ def _ultima_inflacion_mensual() -> Optional[dict]:
 
 @router.get("/curva-unica", response_model=CurvaUnica)
 def curva_unica(moneda: Literal["ARS", "USD"] = "ARS", db: Session = Depends(get_db_financiera)):
-    """Datos de la "Curva única en pesos / en dólares" (pestaña Rendimientos): todos los instrumentos de la moneda con TIR, de cualquier tipo,
-    en un solo conjunto. No ajusta ninguna curva ni aplica escenario: eso lo hace el front para que mover los controles sea instantáneo.
-    No toca /curvas."""
+    """Data of the single peso or dollar curve."""
     instrumentos = db.query(Instrumento).filter(Instrumento.activo.is_(True), Instrumento.moneda == moneda).all()
     cotizaciones = ultimas_cotizaciones(db, [i.ticker for i in instrumentos])
     rem = db.query(IndicadorMacro).filter(IndicadorMacro.nombre == NOMBRE_REM_INFLACION).first()
-    ipc = _ultima_inflacion_mensual() if moneda == "ARS" else None  # en dólares no hay escenario: no se pide
+    ipc = _ultima_inflacion_mensual() if moneda == "ARS" else None
     return CurvaUnica(
         instrumentos=_puntos_curva_unica(instrumentos, cotizaciones, moneda),
         referencias=_referencias_curva_unica(db) if moneda == "ARS" else [],
@@ -564,11 +482,7 @@ def curva_unica(moneda: Literal["ARS", "USD"] = "ARS", db: Session = Depends(get
 
 
 def _historial_scoring_reciente(db: Session, dias: int) -> dict[str, list]:
-    """Últimas `dias` filas de Scoring por cada instrumento activo, en una sola consulta
-    (window function) en vez de una consulta por instrumento — ver
-    serializers.py:ultimos_scoring para el mismo patrón de batching aplicado a "el último
-    valor" en vez de "los últimos N". Reutilizado por /consistentes y /en-alza: ambos parten
-    de la misma serie reciente por ticker, solo difieren en cómo la agregan."""
+    """Recent scoring rows per instrument in one query."""
     rn = func.row_number().over(
         partition_by=Scoring.instrumento_ticker, order_by=Scoring.fecha_calculo.desc()
     ).label("rn")
@@ -600,25 +514,12 @@ def _historial_scoring_reciente(db: Session, dias: int) -> dict[str, list]:
 
 
 def _salto_maximo(scores: list[int]) -> float:
-    """Mayor |diferencia| entre dos ruedas consecutivas de la ventana. El desvío estándar de
-    toda la ventana diluye un salto puntual entre el resto de valores parejos (ej.
-    80/90/80/90/90/90/90/90/90/70: stdev ~6.6 pese a una caída de 20 puntos en dos ruedas) — el
-    salto máximo lo penaliza directo, sin promediarlo con el resto."""
+    """Largest change between consecutive sessions."""
     return max(abs(b - a) for a, b in zip(scores, scores[1:]))
 
 
 def _pendiente_y_ajuste(scores: list[int]) -> tuple[float, float]:
-    """Pendiente de la regresión lineal simple (mínimos cuadrados, sin numpy) de `scores`
-    contra el número de rueda (0, 1, 2, ...) — puntos de Score que gana (o pierde) en
-    promedio por rueda — junto con el R² de ese ajuste (cuánta de la variación de los scores
-    explica esa recta, 0 a 1).
-
-    El R² importa porque una pendiente positiva por sí sola no distingue una tendencia real de
-    puro ruido: una serie que zigzaguea (ej. 35, 35, 33, 50, 45, 39, 49, 49, 49, 50 — cae fuerte
-    y después oscila en un piso más bajo, sin volver a subir de verdad) puede dar pendiente
-    positiva solo porque el primer punto de la ventana cayó en un valle y el último en un pico,
-    con R² bajo revelando que la recta ajusta mal. Ver `instrumentos_en_alza`, que exige un R²
-    mínimo además de pendiente positiva."""
+    """Slope and fit of a linear regression over the scores."""
     n = len(scores)
     xs = range(n)
     x_prom = statistics.mean(xs)
@@ -639,17 +540,7 @@ def instrumentos_consistentes(
     perfil: PerfilInversor = Query("moderado"),
     plazo: PlazoInversion = Query("mediano"),
 ):
-    """Top {CONSISTENCIA_TOP_N} instrumentos cuyo Score viene siendo alto Y estable en las
-    últimas {CONSISTENCIA_DIAS} ruedas — a diferencia de "Oportunidades destacadas"/"La
-    oportunidad de hoy", que solo miran el Score de hoy, acá importa que se sostenga día tras
-    día. Se ordena por el Score promedio de la ventana (los más altos arriba; a igual promedio, el
-    de menor salto) y se descartan los que tuvieron un salto brusco entre dos ruedas consecutivas
-    (más de CONSISTENCIA_SALTO_MAXIMO puntos, ver _salto_maximo): un 80/90/80/90/90/90/90/90/90/70
-    (caída de 20 puntos en dos ruedas) no es "sostenido" aunque su promedio sea parecido — el
-    desvío estándar de toda la ventana diluye ese tipo de salto puntual, por eso se mira el salto
-    máximo. Requiere al menos
-    {CONSISTENCIA_MINIMO_DIAS} ruedas con Scoring calculado — con menos que eso no hay
-    suficiente historial para hablar de "consistencia" todavía."""
+    """Instruments with a high and stable Score."""
     por_ticker = _historial_scoring_reciente(db, CONSISTENCIA_DIAS)
     instrumentos = {
         i.ticker: i
@@ -664,9 +555,6 @@ def instrumentos_consistentes(
         instrumento = instrumentos.get(ticker)
         if instrumento is None:
             continue
-        # compute_score() puede devolver None con 2+ factores sin calcular ese día (ver su
-        # docstring) — se descarta ese punto de la serie en vez de romper mean()/pstdev(), igual
-        # criterio que el resto del sistema ante datos faltantes: no fabricar, dejar afuera.
         scores = [
             s
             for f in filas_ticker
@@ -700,16 +588,7 @@ def instrumentos_en_alza(
     perfil: PerfilInversor = Query("moderado"),
     plazo: PlazoInversion = Query("mediano"),
 ):
-    """Top {CONSISTENCIA_TOP_N} instrumentos cuyo Score viene subiendo rueda a rueda en las
-    últimas {CONSISTENCIA_DIAS} — ni el más alto de hoy ("Oportunidades destacadas") ni el más
-    estable ("Scores más consistentes"), sino el que está mejorando. Se mide con la pendiente
-    de la regresión lineal del Score contra el número de rueda (ver _pendiente_y_ajuste): solo
-    entran los que tienen una pendiente de al menos PENDIENTE_MINIMA_EN_ALZA puntos por rueda Y un R² razonable (ver UMBRAL_R2_EN_ALZA) — sin
-    esto último, una serie que cae fuerte y después zigzaguea en un piso más bajo (ej. un
-    instrumento al que se le cae el factor rendimiento a mitad de ventana) puede dar pendiente
-    positiva de pura casualidad de qué día arrancó y terminó la ventana, sin ser una tendencia
-    real (caso real detectado: RC2CC, serie 35/35/33/50/45/39/49/49/49/50 — pendiente positiva,
-    R² bajo, no es un activo genuinamente en alza)."""
+    """Instruments whose Score is rising."""
     por_ticker = _historial_scoring_reciente(db, CONSISTENCIA_DIAS)
     instrumentos = {
         i.ticker: i
@@ -724,7 +603,6 @@ def instrumentos_en_alza(
         instrumento = instrumentos.get(ticker)
         if instrumento is None:
             continue
-        # Ver mismo criterio en instrumentos_consistentes(): None se descarta, no se fabrica.
         scores = [
             s
             for f in filas_ticker
@@ -756,14 +634,7 @@ _PLAZO_LABEL = lambda dias: f"{dias} día" if dias == 1 else f"{dias} días"  # 
 
 @router.get("/cauciones", response_model=list[InstrumentoListItem])
 def listar_cauciones(db: Session = Depends(get_db_financiera)):
-    """Cauciones en pesos (ver cauciones.py) disfrazadas de InstrumentoListItem para poder
-    reusar InstrumentTable.tsx tal cual — NO son filas de Instrumento (no tienen ticker real ni
-    Scoring, `score` siempre viene None acá) y a propósito no las devuelve GET /instrumentos:
-    Instrumentos.tsx las pide acá aparte, con su propio botón "Caución", para que Rankings y
-    Dashboard (que sí usan GET /instrumentos) nunca las vean.
-
-    `vencimiento` se calcula como hoy + plazo, no es una fecha fija guardada: una caución se
-    renueva desde el día que se toma, no vence en una fecha absoluta como un bono."""
+    """Peso repos shaped as instrument list items."""
     ultima_fecha = db.query(func.max(Caucion.fecha)).scalar()
     if ultima_fecha is None:
         return []
@@ -794,11 +665,7 @@ def listar_cauciones(db: Session = Depends(get_db_financiera)):
 
 @router.get("/{ticker}/curva", response_model=Optional[CurvaRendimiento])
 def curva_instrumento(ticker: str, db: Session = Depends(get_db_financiera)):
-    """Curva de rendimiento del grupo de pares de un instrumento puntual — versión liviana de
-    /curvas para InstrumentDetail.tsx, que solo necesita el grupo de la ficha que se está
-    viendo, no los otros 4. Trae y agrupa solo los instrumentos con el mismo (tipo, subtipo,
-    moneda), no el catálogo activo entero. Null si el grupo no tiene suficientes instrumentos
-    para un ajuste, o si este instrumento no tiene TIR/duration calculables."""
+    """Peer curve of one instrument."""
     instrumento = db.query(Instrumento).filter(Instrumento.ticker == ticker.upper()).first()
     if instrumento is None:
         raise HTTPException(404, f"No se encontró el instrumento «{ticker}»")
@@ -819,8 +686,7 @@ def curva_instrumento(ticker: str, db: Session = Depends(get_db_financiera)):
 
 @router.get("/{ticker}/historico", response_model=list[PuntoHistorico])
 def historico_instrumento(ticker: str, db: Session = Depends(get_db_financiera)):
-    """Serie de precios de cierre diarios (RF-07), tal como los fue dejando el job de las
-    18hs (ver scheduler.py). Sin OHLC: ver docstring de PuntoHistorico."""
+    """Daily closing price series."""
     filas = (
         db.query(Cotizacion)
         .filter(Cotizacion.instrumento_ticker == ticker.upper())
@@ -841,11 +707,7 @@ def scoring_historico(
     plazo: PlazoInversion = Query("mediano"),
     dias: int = Query(DIAS_SCORING_HISTORICO, ge=1, le=DIAS_SCORING_HISTORICO_MAX),
 ):
-    """Score de los últimos `dias` días (por defecto {DIAS_SCORING_HISTORICO}) con Scoring calculado, según el
-    perfil solicitado. No hay ningún dato nuevo que almacenar para esto: Scoring ya acumula
-    una fila por instrumento y día desde que corre el Servicio de IA (no se pisa, a
-    diferencia del resumen en Instrumento) — acá solo se les aplica compute_score(), la misma
-    función que ya arma el valor vigente en to_detail/to_list_item."""
+    """Score history for the last days."""
     filas = (
         db.query(Scoring)
         .filter(Scoring.instrumento_ticker == ticker.upper(), condicion_scoring_real())
@@ -853,14 +715,9 @@ def scoring_historico(
         .limit(dias)
         .all()
     )
-    filas.reverse()  # ascendente para el gráfico, igual que /historico
+    filas.reverse()
     pesos_base = pesos_vigentes(db)
-    # compute_score() puede devolver None con 2+ factores sin calcular ese día (ver su
-    # docstring) — se omite ese punto del gráfico en vez de romper PuntoScore.score (int, no
-    # nullable): un hueco puntual en la serie es preferible a inventar un valor o tumbar el
-    # endpoint.
     instrumento = db.query(Instrumento).filter(Instrumento.ticker == ticker.upper()).first()
-    # El ajuste por horizonte usa los años que faltaban para el vencimiento EN CADA FECHA (no hoy): la serie histórica queda consistente con el Score vigente.
     puntos = [
         (f.fecha_calculo, score_de_fila(f, instrumento, perfil, plazo, pesos_base))
         for f in filas

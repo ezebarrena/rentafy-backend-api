@@ -1,4 +1,4 @@
-"""Hashing de contraseñas y JWT de sesión (RNF-14 y RNF-15 del capítulo 4)."""
+"""Password hashing and session JWTs."""
 
 from datetime import datetime, timedelta, timezone
 

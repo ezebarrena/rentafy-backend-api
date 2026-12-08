@@ -1,4 +1,4 @@
-"""Tests de la selección de instrumentos de la "Curva única" en pesos y en dólares (routers/instrumentos.py:_puntos_curva_unica), con objetos armados a mano."""
+"""Tests of the single curve selection."""
 
 from datetime import date, timedelta
 from types import SimpleNamespace

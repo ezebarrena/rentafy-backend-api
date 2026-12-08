@@ -1,13 +1,4 @@
-"""Series de referencia para comparar rendimientos: inflación (vía UVA), dólar MEP y tasa de plazo fijo.
-
-Fuente: ArgentinaDatos (https://argentinadatos.com, API pública, la misma familia de fuentes que ya usa el catálogo). Se
-descargan una vez por día (scheduler.py) y se guardan en `series_referencia`, así ninguna pantalla depende de que la API
-externa esté disponible en ese momento. Si la tabla está vacía (primer uso), la primera consulta las descarga.
-
-- uva: valor diario del UVA, que se ajusta por inflación (CER): su variación entre dos fechas es la inflación del período.
-- mep: dólar bolsa, cotización de venta, en pesos.
-- tasa_pf: TNA (%) de depósitos a plazo fijo a 30 días. Rendimiento del período ≈ TNA × días / 365.
-"""
+"""Benchmark series: UVA inflation, MEP dollar and term deposit rate."""
 
 import logging
 from datetime import date, timedelta
@@ -20,7 +11,6 @@ from .models_financiera import SerieReferencia
 logger = logging.getLogger("rentafy.referencias")
 
 BASE = "https://api.argentinadatos.com/v1"
-# nombre -> (ruta, campo con el valor)
 FUENTES = {
     "uva": ("/finanzas/indices/uva", "valor"),
     "mep": ("/cotizaciones/dolares/bolsa", "venta"),
@@ -48,8 +38,7 @@ def _descargar(nombre: str) -> list[tuple[date, float]]:
 
 
 def actualizar(db: Session) -> dict[str, int]:
-    """Descarga las tres series y guarda las fechas nuevas (idempotente). Una serie que falla no impide actualizar las
-    otras: devuelve cuántas filas nuevas entraron por serie (0 si falló o no había nada nuevo)."""
+    """Downloads and stores new benchmark values; idempotent."""
     nuevas: dict[str, int] = {}
     for nombre in FUENTES:
         try:
@@ -63,20 +52,19 @@ def actualizar(db: Session) -> dict[str, int]:
         db.add_all(a_guardar)
         db.commit()
         nuevas[nombre] = len(a_guardar)
-    # Se descartan las fechas que quedaron más viejas que la historia que se conserva.
     db.query(SerieReferencia).filter(SerieReferencia.fecha < date.today() - timedelta(days=DIAS_HISTORIA)).delete()
     db.commit()
     return nuevas
 
 
 def asegurar(db: Session) -> None:
-    """Si todavía no hay ninguna serie guardada (primer uso), las descarga ahora. No hace nada en el uso normal."""
+    """Downloads the series on first use."""
     if db.query(SerieReferencia).first() is None:
         actualizar(db)
 
 
 def cargar(db: Session, nombre: str, desde: date) -> list[tuple[date, float]]:
-    """Serie ordenada por fecha, desde `desde` menos unos días (para poder tomar el último valor anterior al inicio)."""
+    """Loads a series sorted by date."""
     filas = (
         db.query(SerieReferencia.fecha, SerieReferencia.valor)
         .filter(SerieReferencia.nombre == nombre, SerieReferencia.fecha >= desde - timedelta(days=10))
@@ -87,7 +75,7 @@ def cargar(db: Session, nombre: str, desde: date) -> list[tuple[date, float]]:
 
 
 def valor_en(serie: list[tuple[date, float]], fecha: date) -> float | None:
-    """Último valor de la serie con fecha <= `fecha` (el valor vigente ese día), o None si la serie empieza después."""
+    """Latest value on or before a date."""
     vigente = None
     for f, v in serie:
         if f > fecha:
@@ -97,7 +85,7 @@ def valor_en(serie: list[tuple[date, float]], fecha: date) -> float | None:
 
 
 def variacion(serie: list[tuple[date, float]], inicio: date, fin: date) -> float | None:
-    """Variación porcentual (como fracción) entre el valor vigente al inicio y al fin. Sirve para el UVA (inflación) y el MEP."""
+    """Percentage change between two dates."""
     a, b = valor_en(serie, inicio), valor_en(serie, fin)
     if a is None or b is None or a <= 0:
         return None
@@ -105,8 +93,7 @@ def variacion(serie: list[tuple[date, float]], inicio: date, fin: date) -> float
 
 
 def rendimiento_plazo_fijo(serie_tna: list[tuple[date, float]], inicio: date, fin: date) -> float | None:
-    """Lo que habría rendido un plazo fijo en el período: TNA promedio × días / 365 (interés simple, suficiente para
-    ventanas de hasta unos meses)."""
+    """Simple-interest return of a term deposit."""
     dias = (fin - inicio).days
     tramo = [v for f, v in serie_tna if inicio - timedelta(days=10) <= f <= fin]
     if dias <= 0 or not tramo:

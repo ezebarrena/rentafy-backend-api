@@ -1,20 +1,4 @@
-"""Cauciones en pesos: a diferencia de un bono, no tienen ticker fijo ni vencimiento fijo — son
-un plazo (1, 7, 14, 30 días) que se renueva desde HOY cada vez que se toma o coloca una caución
-nueva. Por eso no viven en Instrumento/Cotizacion (pensadas para algo con ticker+vencimiento
-propios), sino en su propia tabla (ver models_financiera.py, Caucion).
-
-Fuente: Rava Bursátil (rava.com/perfil/CAUCION%20{N}D) — BYMA es la fuente "oficial" pero su
-market data en vivo es comercial, no pública (su página de Cauciones es solo descriptiva).
-compararfondos.com.ar, Data912 y ArgentinaDatos no publican cauciones (verificado a mano antes
-de escribir esto: 404 en los tres para cualquier variante de "caucion"/"repos").
-
-Rava solo cotiza 4 plazos con mercado real y estandarizado: 1D, 7D, 14D y 30D — se probaron
-21D, 28D, 60D, 90D y 120D a mano y ninguno existe como ticker ("Especie no encontrada"). El
-rango "de 1 a 120 días hábiles" que publicita BYMA es lo que dos partes PODRÍAN pactar
-bilateralmente, no lo que cotiza con liquidez real todos los días. Para 21D (interpolación dentro
-del rango real 14D-30D) y 60D (extrapolación más allá del último punto real, más incierta que
-interpolar) se arma el punto a partir de esos 4 reales — ver `_interpolar_lineal`.
-"""
+"""Peso repo (caución) rates by term."""
 
 import re
 from datetime import date
@@ -32,9 +16,7 @@ _PRECIO_RE = re.compile(r'<div class="p2-price">\s*([\d.,]+)\s*</div>')
 
 
 def _obtener_tasa_rava(plazo_dias: int) -> float | None:
-    """None si Rava no cotiza ese plazo (ticker inexistente, ver docstring del módulo) o si
-    cualquier otro paso falla — un plazo sin mercado real o la fuente caída no debe tumbar el
-    resto del import."""
+    """Rate for a term from Rava, or None if not quoted."""
     try:
         respuesta = requests.get(
             RAVA_URL.format(plazo=plazo_dias),
@@ -46,27 +28,21 @@ def _obtener_tasa_rava(plazo_dias: int) -> float | None:
         match = _PRECIO_RE.search(respuesta.text)
         if match is None:
             return None
-        # Rava usa coma decimal ("20,10"), estilo argentino — sin esto psycopg2 recibiría un
-        # string, no un número.
         return float(match.group(1).replace(".", "").replace(",", "."))
     except requests.RequestException:
         return None
 
 
 def _interpolar_lineal(plazos_reales: dict[int, float], plazo_objetivo: int) -> float | None:
-    """Interpola (objetivo entre dos puntos reales) o extrapola (objetivo más allá del último
-    punto real) linealmente sobre tasa vs. plazo en días — mismo espíritu que la curva
-    TIR-vs-duration de los bonos, pero con una recta entre los 2 puntos reales más cercanos en
-    vez de una regresión sobre muchos: acá solo hay 4 puntos reales, no alcanza para más que eso.
-    None si hay menos de 2 tasas reales disponibles ese día (no hay con qué trazar una recta)."""
+    """Linear interpolation or extrapolation between quoted terms."""
     dias = sorted(plazos_reales)
     if len(dias) < 2:
         return None
 
     if plazo_objetivo >= dias[-1]:
-        x0, x1 = dias[-2], dias[-1]  # extrapolación con la pendiente del último tramo real
+        x0, x1 = dias[-2], dias[-1]
     elif plazo_objetivo <= dias[0]:
-        x0, x1 = dias[0], dias[1]  # extrapolación con la pendiente del primer tramo real
+        x0, x1 = dias[0], dias[1]
     else:
         x0 = max(d for d in dias if d <= plazo_objetivo)
         x1 = min(d for d in dias if d >= plazo_objetivo)
@@ -79,9 +55,7 @@ def _interpolar_lineal(plazos_reales: dict[int, float], plazo_objetivo: int) -> 
 
 
 def importar_cauciones(db: Session) -> dict:
-    """RF-07 (cadencia diaria): trae las 4 tasas reales de Rava y calcula 21D/60D a partir de
-    ellas. Idempotente por (fecha, plazo_dias) — correr esto dos veces el mismo día actualiza
-    en vez de duplicar, mismo criterio que ingest.py usa para Cotizacion."""
+    """Daily import of repo rates; idempotent."""
     hoy = date.today()
     tasas_reales: dict[int, float] = {}
     for plazo in PLAZOS_REALES:

@@ -1,13 +1,4 @@
-"""Compara el catálogo de la base con una lista de referencia de tickers (scripts/referencia_cobertura.json) y dice qué falta y qué sobra.
-
-Uso, desde la raíz de rentafy-backend-api y con el .env de la base que quieras revisar (local o producción). Solo lee:
-
-    python -m scripts.auditar_cobertura
-    python -m scripts.auditar_cobertura --referencia otra_lista.json
-
-Un instrumento cuenta como cubierto si está activo y no venció. Los tickers terminados en C o D (dólar MEP y cable) se comparan sin esa letra, y los Bopreales de otras
-plataformas (BPOA7) se traducen a los nuestros (BPA7). Lo que "sobra" es lo que tenemos y la lista no menciona, dentro de los grupos que la lista cubre.
-"""
+"""Compares the catalog against a reference ticker list."""
 
 import argparse
 import json
@@ -20,7 +11,6 @@ from app.database import SessionFinanciera
 from app.models_financiera import Instrumento
 
 REFERENCIA = Path(__file__).with_name("referencia_cobertura.json")
-# Grupo de la lista -> cómo reconocer ese grupo en la base (prefijos de ticker o subtipo).
 PREFIJOS = {"Bonares": ("AO", "AN", "AL", "AE"), "Globales": ("GD",), "Bopreales": ("BP",)}
 SUBTIPO = {"TAMAR": "TAMAR", "Bono ARS": "Bono ARS"}
 TIPO = {"LECAP": "LECAP", "BONCAP": "BONCAP"}
@@ -28,8 +18,8 @@ TIPO = {"LECAP": "LECAP", "BONCAP": "BONCAP"}
 
 def normalizar(ticker: str) -> str:
     t = ticker.upper().strip()
-    t = re.sub(r"^BPO([A-D]\d)$", r"BP\1", t)  # BPOA7 -> BPA7
-    return re.sub(r"(?<=\d)[CD]$", "", t)  # AL30C / AL30D -> AL30
+    t = re.sub(r"^BPO([A-D]\d)$", r"BP\1", t)
+    return re.sub(r"(?<=\d)[CD]$", "", t)
 
 
 def pertenece(inst: Instrumento, grupo: str) -> bool:
